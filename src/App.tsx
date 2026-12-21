@@ -6,6 +6,7 @@ import { FileProcessPanel } from "./components/FileProcessPanel";
 import { LongTextModal } from "./components/LongTextModal";
 import { OcrPanel } from "./components/OcrPanel";
 import { QrPanel } from "./components/QrPanel";
+import { SetupUpdatePanel } from "./components/SetupUpdatePanel";
 import { StatusBar } from "./components/StatusBar";
 import { VlmBubblePanel } from "./components/VlmBubblePanel";
 import { buildActionFunnel, type PanelFilterTab } from "./lib/funnel";
@@ -23,6 +24,8 @@ import type {
   OcrResultPayload,
   OpenVlmBubblePayload,
   QrScanResult,
+  UpdateCheckResult,
+  UpdateProgressEvent,
   UrlExpansionOutcome,
 } from "./types/protocol";
 
@@ -33,7 +36,7 @@ const PREVIEW_ACTIONS_CONFIG: ActionsConfig = {
     longRightClickMs: 260,
     longRightClickMoveTolerancePx: 8,
     middleClickEnabled: true,
-    doubleTapCtrlEnabled: true,
+    doubleTapCtrlEnabled: false,
     sideButtonTrigger: "none",
     autoHideOnBlur: true,
     clipboardHotkey: "Alt+Q",
@@ -239,6 +242,9 @@ type ActiveSubpanel =
   | {
       kind: "file_process";
       data: FileProcessPanelPayload;
+    }
+  | {
+      kind: "setup_update";
     };
 
 interface AppProps {
@@ -264,8 +270,15 @@ export function App({ api: injectedApi }: AppProps) {
 
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
+  const [appVersion, setAppVersion] = useState("0.1.3");
   const [panelPinned, setPanelPinned] = useState(false);
   const [ahkDetected, setAhkDetected] = useState(false);
+  const [ahkElevatedAboveSelf, setAhkElevatedAboveSelf] = useState(false);
+  const [isElevated, setIsElevated] = useState(false);
+  const [rawInputActive, setRawInputActive] = useState(false);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [latestUpdate, setLatestUpdate] = useState<UpdateCheckResult | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [ahkTipDismissed, setAhkTipDismissed] = useState(false);
 
   const showToast = useCallback((ok: boolean, message: string) => {
@@ -364,8 +377,14 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
+          setAppVersion(boot.appVersion ?? "0.1.3");
           setAhkDetected(Boolean(boot.ahkDetected));
+          setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
+          setIsElevated(Boolean(boot.isElevated));
+          setRawInputActive(Boolean(boot.rawInputActive));
+          setAutostartEnabled(Boolean(boot.autostartEnabled));
           setPanelPinned(Boolean(boot.panelPinned));
+          setLatestUpdate(boot.latestUpdate ?? null);
         } catch (err) {
           if (active) showToast(false, `初始化状态加载失败: ${String(err)}`);
         }
@@ -398,6 +417,12 @@ export function App({ api: injectedApi }: AppProps) {
         }),
         api.onPanelPinned((pinned) => {
           setPanelPinned(pinned);
+        }),
+        api.onUpdateAvailable((info) => {
+          setLatestUpdate(info);
+        }),
+        api.onUpdateProgress((prog) => {
+          setUpdateProgress(prog);
         }),
       ]);
       unlisteners.push(...subs);
@@ -530,14 +555,22 @@ export function App({ api: injectedApi }: AppProps) {
     }
   }, [api, injectedApi, panelPinned, showToast]);
 
-  const handleDisableLongRightClick = useCallback(async () => {
+  const handleRelaunchAsAdmin = useCallback(async () => {
     try {
-      const nextCfg = await api.updateTriggerSettings({ longRightClickEnabled: false });
-      setActionsConfig(nextCfg);
-      setAhkTipDismissed(true);
-      showToast(true, "已关闭长按右键唤起，与 AHK 右键滚轮零冲突（可用中键 / 双击 Ctrl / Alt+Q）");
+      await api.relaunchAsAdmin();
+      showToast(true, "正在以管理员权限重启以匹配管理员 AHK...");
     } catch (err) {
-      showToast(false, `关闭长按右键失败: ${String(err)}`);
+      showToast(false, `管理员权限重启失败: ${String(err)}`);
+    }
+  }, [api, showToast]);
+
+  const handleApplyUpdateQuick = useCallback(async () => {
+    setSubpanel({ kind: "setup_update" });
+    try {
+      const res = await api.applyUpdate();
+      showToast(true, res.message);
+    } catch (err) {
+      showToast(false, `自动更新失败: ${String(err)}`);
     }
   }, [api, showToast]);
 
@@ -639,8 +672,8 @@ export function App({ api: injectedApi }: AppProps) {
   let runningFlatIdx = 0;
 
   const autoHideOnBlur = actionsConfig.settings.autoHideOnBlur !== false;
-  const showAhkConflictHint =
-    ahkDetected && !ahkTipDismissed && actionsConfig.settings.longRightClickEnabled !== false;
+  const showElevatedAhkHint =
+    ahkElevatedAboveSelf && !isElevated && !ahkTipDismissed;
 
   return (
     <main className="super-panel" onKeyDown={handleKeyDown}>
@@ -648,12 +681,14 @@ export function App({ api: injectedApi }: AppProps) {
         context={context}
         pinned={panelPinned}
         autoHideOnBlur={autoHideOnBlur}
-        showAhkConflictHint={showAhkConflictHint}
+        showElevatedAhkHint={showElevatedAhkHint}
+        availableUpdate={latestUpdate}
         onCopyPixel={(hex) => void handleCopyText(hex, `色值 ${hex}`)}
         onTogglePin={() => void handleTogglePin()}
         onClose={() => void api.hidePanelAndRestoreFocus()}
-        onDisableLongRightClick={() => void handleDisableLongRightClick()}
-        onDismissAhkHint={() => setAhkTipDismissed(true)}
+        onRelaunchAsAdmin={() => void handleRelaunchAsAdmin()}
+        onDismissElevatedAhkHint={() => setAhkTipDismissed(true)}
+        onApplyUpdate={() => void handleApplyUpdateQuick()}
       />
 
       {!subpanel && (
@@ -836,6 +871,29 @@ export function App({ api: injectedApi }: AppProps) {
               inputRef.current?.focus();
             }}
           />
+        ) : subpanel?.kind === "setup_update" ? (
+          <SetupUpdatePanel
+            api={api}
+            appVersion={appVersion}
+            actionsConfig={actionsConfig}
+            settings={settings}
+            ahkDetected={ahkDetected}
+            ahkElevatedAboveSelf={ahkElevatedAboveSelf}
+            isElevated={isElevated}
+            rawInputActive={rawInputActive}
+            autostartEnabled={autostartEnabled}
+            latestUpdate={latestUpdate}
+            updateProgress={updateProgress}
+            onActionsConfigChanged={setActionsConfig}
+            onSettingsChanged={setSettings}
+            onAutostartChanged={setAutostartEnabled}
+            onUpdateChecked={setLatestUpdate}
+            onToast={showToast}
+            onBack={() => {
+              setSubpanel(null);
+              inputRef.current?.focus();
+            }}
+          />
         ) : funnel.groups.length === 0 ? (
           <div className="empty-state" data-testid="empty-actions">
             <p>没有匹配的动作</p>
@@ -883,7 +941,11 @@ export function App({ api: injectedApi }: AppProps) {
         bridgeStatus={bridgeStatus}
         contextMenuStatus={contextMenuStatus}
         theme={settings.theme}
+        hasUpdate={Boolean(latestUpdate?.hasUpdate)}
         onProbeBridge={handleProbeBridge}
+        onOpenSetupUpdate={() =>
+          setSubpanel((prev) => (prev?.kind === "setup_update" ? null : { kind: "setup_update" }))
+        }
         onOpenActionsYaml={() => void api.openActionsYaml()}
         onToggleContextMenu={handleToggleContextMenu}
         onCycleTheme={handleCycleTheme}

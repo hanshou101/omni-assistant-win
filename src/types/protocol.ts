@@ -168,6 +168,8 @@ export interface ContextMenuStatus {
 export interface LocalSettings {
   theme: "system" | "light" | "dark";
   vaultPath?: string;
+  autoCheckUpdate?: boolean;
+  autoInstallUpdate?: boolean;
   enableWebviewLowMemory?: boolean;
   webviewLowMemoryDelaySecs: number;
   extraTerminalBlacklist: string[];
@@ -179,9 +181,72 @@ export interface LocalSettings {
   mediaTranscribeProvider?: string;
   mediaTranscribeEndpoint?: string;
   mediaTranscribeModel?: string;
+  hasPluginSource?: boolean;
+  pluginSourceKind?: string;
+  pluginSourceLocation?: string;
+  pluginSourceHasToken?: boolean;
+  pluginSourceAutoSync?: boolean;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  portableAssetName?: string;
+  portableDownloadUrl?: string;
+  setupAssetName?: string;
+  setupDownloadUrl?: string;
+  checksumsUrl?: string;
+  checkedAt: string;
+}
+
+export interface UpdateProgressEvent {
+  stage: string;
+  message: string;
+  downloadedBytes: number;
+  totalBytes?: number;
+  percent: number;
+}
+
+export interface UpdateApplyResult {
+  updated: boolean;
+  restarting: boolean;
+  targetVersion: string;
+  mode: string;
+  sha256: string;
+  message: string;
+}
+
+export interface ObsidianVaultInfo {
+  name: string;
+  path: string;
+  open: boolean;
+  pluginInstalled: boolean;
+  pluginVersion?: string;
+  pluginEnabled: boolean;
+}
+
+export interface SyncObsidianPluginRequest {
+  vaultPath: string;
+  kind: "local_dir" | "remote_base_url";
+  location: string;
+  authToken?: string;
+  autoSyncOnStartup: boolean;
+}
+
+export interface PluginSyncResult {
+  ok: boolean;
+  vaultPath: string;
+  pluginDir: string;
+  version: string;
+  enabledInCommunityPlugins: boolean;
+  message: string;
 }
 
 export interface BootstrapState {
+  appVersion?: string;
   context: ContextPayload;
   actionsConfig: ActionsConfig;
   bridgeStatus: BridgeStatusSummary;
@@ -190,8 +255,12 @@ export interface BootstrapState {
   homeDir: string;
   actionsPath: string;
   ahkDetected?: boolean;
+  ahkElevatedAboveSelf?: boolean;
+  isElevated?: boolean;
+  rawInputActive?: boolean;
   panelPinned?: boolean;
   autostartEnabled?: boolean;
+  latestUpdate?: UpdateCheckResult | null;
 }
 
 export interface ExecuteActionRequest {

@@ -4,6 +4,15 @@ use crate::core::protocol::{CursorPos, TriggerSource};
 /// (e.g., when a UAC Secure Desktop switch swallows the physical WM_*BUTTONUP event).
 pub const STALE_HOLD_RESET_MS: u64 = 5_000;
 
+/// Maximum window (ms) within which `WM_INPUT` (`RawRightDown`) and `WH_MOUSE_LL` (`RightDown`)
+/// are correlated as the same physical right-button press.
+pub const RAW_LL_CORRELATION_WINDOW_MS: u64 = 45;
+
+/// Window (ms) after releasing a long-press right-click in AHK/gesture coexistence mode during
+/// which an upstream/downstream tool's trailing fallback `Send {RButton}` (`LLMHF_INJECTED`)
+/// is cleanly swallowed so no native context menu pops on top of the Super Panel.
+pub const COEXIST_INJECTED_SUPPRESS_MS: u64 = 320;
+
 /// Maximum duration (ms) of a single Ctrl key press to count as a tap (not a hold).
 pub const DOUBLE_TAP_CTRL_MAX_HOLD_MS: u64 = 280;
 
@@ -49,6 +58,8 @@ pub struct GestureConfig {
     pub long_right_click_ms: u64,
     pub move_tolerance_px: i32,
     pub middle_click_enabled: bool,
+    /// Opt-in only (default `false` in v0.1.3+): Windows WeChat IME (微信输入法) uses `Ctrl`
+    /// by default to toggle Chinese/English, so default-on double-tap Ctrl causes false triggers.
     pub double_tap_ctrl_enabled: bool,
     pub side_button_trigger: SideButtonTrigger,
 }
@@ -60,7 +71,7 @@ impl Default for GestureConfig {
             long_right_click_ms: 260,
             move_tolerance_px: 8,
             middle_click_enabled: true,
-            double_tap_ctrl_enabled: true,
+            double_tap_ctrl_enabled: false,
             side_button_trigger: SideButtonTrigger::None,
         }
     }
@@ -68,6 +79,35 @@ impl Default for GestureConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseEvent {
+    /// Physical hardware right-button press observed directly from Windows Raw Input (`WM_INPUT`).
+    /// Delivered even when an upstream `WH_MOUSE_LL` hook (e.g., AHK right-drag-scroll) swallows
+    /// `WM_RBUTTONDOWN`.
+    RawRightDown {
+        cursor_x: i32,
+        cursor_y: i32,
+        now_ms: u64,
+    },
+    /// Physical hardware right-button release observed from Windows Raw Input (`WM_INPUT`).
+    RawRightUp {
+        cursor_x: i32,
+        cursor_y: i32,
+        now_ms: u64,
+    },
+    /// Raw hardware mouse movement delta (`RAWMOUSE.lLastX` / `lLastY`) alongside current cursor
+    /// coordinates. Detects dragging even when an AHK drag-scroll script freezes the screen cursor.
+    RawMouseDelta {
+        dx: i32,
+        dy: i32,
+        cursor_x: i32,
+        cursor_y: i32,
+        now_ms: u64,
+    },
+    /// Vertical or horizontal wheel event (hardware OR injected by an AHK drag-scroll script).
+    /// Immediately cancels any active right-button hold so drag-scrolling never false-triggers.
+    Wheel {
+        now_ms: u64,
+        injected: bool,
+    },
     RightDown {
         x: i32,
         y: i32,
@@ -133,14 +173,32 @@ pub struct GestureDecision {
     pub arm_timer_ms: Option<u64>,
     /// If true, cancel any armed long-press timer.
     pub cancel_timer: bool,
+    /// True when a coexistence-mode long right-press just released physical RButton, telling the
+    /// window manager to shield the newly opened Super Panel for ~380ms against any transient
+    /// focus bounce caused by an elevated AHK script's fallback `Send {RButton}`.
+    pub post_coexist_right_up_shield: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RightState {
     Idle,
-    Holding { anchor: CursorPos, down_ms: u64 },
-    CancelledByDrag,
-    LongTriggered { down_ms: u64 },
+    Holding {
+        anchor: CursorPos,
+        down_ms: u64,
+        /// Whether `WH_MOUSE_LL` also saw the physical `WM_RBUTTONDOWN`.
+        /// If `false`, an upstream hook (e.g., AHK `RButton::`) swallowed it and Raw Input caught it.
+        saw_ll_down: bool,
+        raw_dx: i64,
+        raw_dy: i64,
+    },
+    CancelledByDrag {
+        saw_ll_down: bool,
+    },
+    LongTriggered {
+        down_ms: u64,
+        saw_ll_down: bool,
+        coexist_mode: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,21 +221,37 @@ enum XButtonState {
     },
 }
 
-/// Deterministic, lock-free-friendly mouse gesture state machine for WH_MOUSE_LL.
+/// Deterministic, lock-free-friendly hybrid Raw Input + `WH_MOUSE_LL` gesture state machine.
 ///
-/// Key safety invariants (v0.1.2):
-/// 1. When `in_own_ui` is true (cursor inside OmniAssistant's Super Panel or an overlay is active),
-///    no new gesture is armed and no button event is swallowed — preventing WebView2 self-reentry
-///    freezes and right-button-drag scroll conflicts inside the panel.
-/// 2. When `long_right_click_enabled` is false (recommended for users running AHK right-drag-scroll
-///    scripts), right-mouse events pass through 100% untouched.
-/// 3. Stale button holds (> 5s, e.g. after a UAC Secure Desktop switch drops WM_*BUTTONUP) auto-reset.
+/// Key coexistence & safety invariants (v0.1.3):
+/// 1. **Zero-edit AHK right-drag-scroll coexistence**:
+///    - Physical `RawRightDown` / `RawRightUp` / `RawMouseDelta` from `WM_INPUT` (`RIDEV_INPUTSINK`)
+///      cannot be swallowed by upstream `WH_MOUSE_LL` hooks (like AHK `RButton::`).
+///    - When user drags to scroll (screen move > tol, raw HID counts > `max(tol*4, 32)`, OR any
+///      `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL` fires), long-press cancels immediately and AHK scrolls
+///      100% natively — even for cursor-locking drag-scroll scripts.
+///    - When user holds stationary `>= long_right_click_ms`:
+///      * Super Panel triggers cleanly.
+///      * In coexistence mode (`!saw_ll_down` or `external_rbutton_tool`), physical `WM_RBUTTONUP`
+///        is NEVER swallowed (so AHK never gets stuck in `KeyWait RButton`), while AHK's trailing
+///        fallback `Send {RButton}` (`LLMHF_INJECTED`) is cleanly swallowed within a tight 320ms
+///        window + `post_coexist_right_up_shield` guards against elevated-AHK focus steal.
+/// 2. **Own-UI guard**: Never intercepts or swallows mouse actions inside our own Super Panel or
+///    overlays (prevents WebView2 self-reentry freezes).
+/// 3. **Stale timeout**: Any button hold > 5s (e.g., lost `Up` across UAC Secure Desktop) auto-resets.
 #[derive(Debug, Clone)]
 pub struct MouseGestureMachine {
     config: GestureConfig,
     right: RightState,
     middle: MiddleState,
     xbutton: XButtonState,
+    /// True once we observe an external right-button interceptor (AHK / gesture tool) in action
+    /// (swallowed `WM_RBUTTONDOWN`, injected wheel during right-hold, or injected right-click
+    /// right after physical release) or seeded from AHK process detection.
+    external_rbutton_tool: bool,
+    suppress_injected_rclick_until_ms: Option<u64>,
+    suppress_injected_rdown_seen: bool,
+    last_physical_right_up_ms: Option<u64>,
 }
 
 impl MouseGestureMachine {
@@ -187,13 +261,29 @@ impl MouseGestureMachine {
             right: RightState::Idle,
             middle: MiddleState::Idle,
             xbutton: XButtonState::Idle,
+            external_rbutton_tool: false,
+            suppress_injected_rclick_until_ms: None,
+            suppress_injected_rdown_seen: false,
+            last_physical_right_up_ms: None,
         }
+    }
+
+    pub fn set_external_rbutton_hint(&mut self, active: bool) {
+        if active {
+            self.external_rbutton_tool = true;
+        }
+    }
+
+    pub fn is_external_rbutton_tool_detected(&self) -> bool {
+        self.external_rbutton_tool
     }
 
     pub fn update_config(&mut self, config: GestureConfig) {
         self.config = config;
         if !config.long_right_click_enabled {
             self.right = RightState::Idle;
+            self.suppress_injected_rclick_until_ms = None;
+            self.suppress_injected_rdown_seen = false;
         }
         if !config.middle_click_enabled {
             self.middle = MiddleState::Idle;
@@ -208,7 +298,7 @@ impl MouseGestureMachine {
     }
 
     /// True only while a button press is actively being tracked for drag cancellation.
-    /// Allows WH_MOUSE_LL to fast-path idle WM_MOUSEMOVE in nanoseconds.
+    /// Allows WH_MOUSE_LL and WM_INPUT to fast-path idle mouse motion in nanoseconds.
     pub fn is_tracking_motion(&self) -> bool {
         matches!(self.right, RightState::Holding { .. })
             || matches!(self.middle, MiddleState::Holding { .. })
@@ -219,6 +309,8 @@ impl MouseGestureMachine {
         self.right = RightState::Idle;
         self.middle = MiddleState::Idle;
         self.xbutton = XButtonState::Idle;
+        self.suppress_injected_rclick_until_ms = None;
+        self.suppress_injected_rdown_seen = false;
     }
 
     pub fn within_tolerance(&self, anchor: CursorPos, x: i32, y: i32) -> bool {
@@ -228,40 +320,289 @@ impl MouseGestureMachine {
         dx * dx + dy * dy <= tol * tol
     }
 
+    fn within_raw_tolerance(&self, raw_dx: i64, raw_dy: i64) -> bool {
+        // High-DPI mice emit 2x-4x more raw HID counts than screen pixels; allow 4x screen
+        // tolerance (minimum 32 counts) so finger micro-tremors never cancel a stationary hold,
+        // while cursor-freezing AHK drag-scroll scripts still cancel immediately on drag.
+        let raw_tol = ((self.config.move_tolerance_px.max(0) as i64) * 4).max(32);
+        raw_dx * raw_dx + raw_dy * raw_dy <= raw_tol * raw_tol
+    }
+
+    fn is_suppressing_injected_rclick(&self, now_ms: u64) -> bool {
+        self.suppress_injected_rclick_until_ms
+            .map(|until| now_ms <= until)
+            .unwrap_or(false)
+    }
+
     pub fn handle(&mut self, event: MouseEvent) -> GestureDecision {
         self.handle_with_guard(event, false)
     }
 
     pub fn handle_with_guard(&mut self, event: MouseEvent, in_own_ui: bool) -> GestureDecision {
         match event {
-            MouseEvent::RightDown {
-                x,
-                y,
+            MouseEvent::RawRightDown {
+                cursor_x,
+                cursor_y,
                 now_ms,
-                injected,
             } => {
-                if injected || in_own_ui || !self.config.long_right_click_enabled {
+                if in_own_ui || !self.config.long_right_click_enabled {
                     return GestureDecision::default();
                 }
+                // If WH_MOUSE_LL already delivered physical RightDown moments earlier, correlate
+                // without resetting anchor or re-arming timer.
+                if let RightState::Holding {
+                    down_ms,
+                    saw_ll_down: true,
+                    ..
+                } = self.right
+                {
+                    if now_ms.saturating_sub(down_ms) <= RAW_LL_CORRELATION_WINDOW_MS {
+                        return GestureDecision::default();
+                    }
+                }
                 self.right = RightState::Holding {
-                    anchor: CursorPos { x, y },
+                    anchor: CursorPos {
+                        x: cursor_x,
+                        y: cursor_y,
+                    },
                     down_ms: now_ms,
+                    saw_ll_down: false,
+                    raw_dx: 0,
+                    raw_dy: 0,
                 };
                 GestureDecision {
                     swallow: false,
                     trigger: None,
                     arm_timer_ms: Some(self.config.long_right_click_ms),
                     cancel_timer: false,
+                    post_coexist_right_up_shield: false,
+                }
+            }
+            MouseEvent::RawMouseDelta {
+                dx,
+                dy,
+                cursor_x,
+                cursor_y,
+                now_ms,
+            } => {
+                if let RightState::Holding {
+                    anchor,
+                    down_ms,
+                    saw_ll_down,
+                    ref mut raw_dx,
+                    ref mut raw_dy,
+                } = self.right
+                {
+                    if now_ms.saturating_sub(down_ms) > STALE_HOLD_RESET_MS {
+                        self.right = RightState::Idle;
+                        return GestureDecision {
+                            cancel_timer: true,
+                            ..Default::default()
+                        };
+                    }
+                    *raw_dx = raw_dx.saturating_add(dx as i64);
+                    *raw_dy = raw_dy.saturating_add(dy as i64);
+                    let cur_raw_dx = *raw_dx;
+                    let cur_raw_dy = *raw_dy;
+                    if !self.within_tolerance(anchor, cursor_x, cursor_y)
+                        || !self.within_raw_tolerance(cur_raw_dx, cur_raw_dy)
+                    {
+                        self.right = RightState::CancelledByDrag { saw_ll_down };
+                        return GestureDecision {
+                            cancel_timer: true,
+                            ..Default::default()
+                        };
+                    }
+                }
+                GestureDecision::default()
+            }
+            MouseEvent::Wheel { now_ms, injected } => {
+                let _ = now_ms;
+                if let RightState::Holding { saw_ll_down, .. } = self.right {
+                    if injected {
+                        self.external_rbutton_tool = true;
+                    }
+                    self.right = RightState::CancelledByDrag { saw_ll_down };
+                    return GestureDecision {
+                        swallow: false,
+                        trigger: None,
+                        arm_timer_ms: None,
+                        cancel_timer: true,
+                        post_coexist_right_up_shield: false,
+                    };
+                }
+                GestureDecision::default()
+            }
+            MouseEvent::RawRightUp {
+                cursor_x,
+                cursor_y,
+                now_ms,
+            } => {
+                self.last_physical_right_up_ms = Some(now_ms);
+                match self.right {
+                    RightState::Idle => GestureDecision::default(),
+                    RightState::CancelledByDrag { saw_ll_down } => {
+                        if !saw_ll_down {
+                            self.right = RightState::Idle;
+                        }
+                        GestureDecision {
+                            cancel_timer: true,
+                            ..Default::default()
+                        }
+                    }
+                    RightState::LongTriggered {
+                        down_ms,
+                        saw_ll_down,
+                        coexist_mode,
+                    } => {
+                        let fresh = now_ms.saturating_sub(down_ms) <= STALE_HOLD_RESET_MS;
+                        if coexist_mode {
+                            self.right = RightState::Idle;
+                            if fresh {
+                                self.suppress_injected_rclick_until_ms =
+                                    Some(now_ms.saturating_add(COEXIST_INJECTED_SUPPRESS_MS));
+                                self.suppress_injected_rdown_seen = false;
+                            }
+                            GestureDecision {
+                                swallow: false,
+                                trigger: None,
+                                arm_timer_ms: None,
+                                cancel_timer: true,
+                                post_coexist_right_up_shield: fresh,
+                            }
+                        } else if !saw_ll_down {
+                            self.right = RightState::Idle;
+                            GestureDecision {
+                                cancel_timer: true,
+                                ..Default::default()
+                            }
+                        } else {
+                            // Standard non-AHK mode: keep `LongTriggered` briefly so the matching
+                            // physical `RightUp` arriving in `WH_MOUSE_LL` gets swallowed cleanly.
+                            GestureDecision::default()
+                        }
+                    }
+                    RightState::Holding {
+                        anchor,
+                        down_ms,
+                        saw_ll_down,
+                        ..
+                    } => {
+                        if saw_ll_down {
+                            // Let physical `WH_MOUSE_LL` `RightUp` finalize standard presses.
+                            return GestureDecision::default();
+                        }
+                        // Upstream hook (e.g. AHK) swallowed physical RightDown/RightUp.
+                        self.right = RightState::Idle;
+                        let elapsed = now_ms.saturating_sub(down_ms);
+                        if self.config.long_right_click_enabled
+                            && !in_own_ui
+                            && elapsed >= self.config.long_right_click_ms
+                            && elapsed <= STALE_HOLD_RESET_MS
+                            && self.within_tolerance(anchor, cursor_x, cursor_y)
+                        {
+                            self.external_rbutton_tool = true;
+                            self.suppress_injected_rclick_until_ms =
+                                Some(now_ms.saturating_add(COEXIST_INJECTED_SUPPRESS_MS));
+                            self.suppress_injected_rdown_seen = false;
+                            GestureDecision {
+                                swallow: false,
+                                trigger: Some(TriggerActivation {
+                                    source: TriggerSource::LongRightClick,
+                                    cursor: CursorPos {
+                                        x: cursor_x,
+                                        y: cursor_y,
+                                    },
+                                }),
+                                arm_timer_ms: None,
+                                cancel_timer: true,
+                                post_coexist_right_up_shield: true,
+                            }
+                        } else {
+                            // Short click (< threshold): leave AHK's fallback right-click 100% intact.
+                            GestureDecision {
+                                cancel_timer: true,
+                                ..Default::default()
+                            }
+                        }
+                    }
+                }
+            }
+            MouseEvent::RightDown {
+                x,
+                y,
+                now_ms,
+                injected,
+            } => {
+                if injected {
+                    if self.is_suppressing_injected_rclick(now_ms)
+                        || matches!(
+                            self.right,
+                            RightState::LongTriggered {
+                                coexist_mode: true,
+                                ..
+                            }
+                        )
+                    {
+                        self.suppress_injected_rdown_seen = true;
+                        return GestureDecision {
+                            swallow: true,
+                            ..Default::default()
+                        };
+                    }
+                    // Auto-learn downstream AHK right-button tool when an injected right-click
+                    // follows a normal physical right-button release within 150ms.
+                    if let Some(last_up) = self.last_physical_right_up_ms {
+                        if now_ms.saturating_sub(last_up) <= 150 {
+                            self.external_rbutton_tool = true;
+                        }
+                    }
+                    return GestureDecision::default();
+                }
+                if in_own_ui || !self.config.long_right_click_enabled {
+                    return GestureDecision::default();
+                }
+                // Correlate if `WM_INPUT` (`RawRightDown`) already arrived moments before `WH_MOUSE_LL`.
+                if let RightState::Holding {
+                    down_ms,
+                    ref mut saw_ll_down,
+                    ..
+                } = self.right
+                {
+                    if now_ms.saturating_sub(down_ms) <= RAW_LL_CORRELATION_WINDOW_MS {
+                        *saw_ll_down = true;
+                        return GestureDecision::default();
+                    }
+                }
+                self.right = RightState::Holding {
+                    anchor: CursorPos { x, y },
+                    down_ms: now_ms,
+                    saw_ll_down: true,
+                    raw_dx: 0,
+                    raw_dy: 0,
+                };
+                GestureDecision {
+                    swallow: false,
+                    trigger: None,
+                    arm_timer_ms: Some(self.config.long_right_click_ms),
+                    cancel_timer: false,
+                    post_coexist_right_up_shield: false,
                 }
             }
             MouseEvent::MouseMove { x, y, now_ms } => {
                 let mut cancel_timer = false;
-                if let RightState::Holding { anchor, down_ms } = self.right {
+                if let RightState::Holding {
+                    anchor,
+                    down_ms,
+                    saw_ll_down,
+                    ..
+                } = self.right
+                {
                     if now_ms.saturating_sub(down_ms) > STALE_HOLD_RESET_MS {
                         self.right = RightState::Idle;
                         cancel_timer = true;
                     } else if !self.within_tolerance(anchor, x, y) {
-                        self.right = RightState::CancelledByDrag;
+                        self.right = RightState::CancelledByDrag { saw_ll_down };
                         cancel_timer = true;
                     }
                 }
@@ -289,6 +630,7 @@ impl MouseGestureMachine {
                     trigger: None,
                     arm_timer_ms: None,
                     cancel_timer,
+                    post_coexist_right_up_shield: false,
                 }
             }
             MouseEvent::TimerTick { now_ms } => {
@@ -299,7 +641,13 @@ impl MouseGestureMachine {
                         ..Default::default()
                     };
                 }
-                if let RightState::Holding { anchor, down_ms } = self.right {
+                if let RightState::Holding {
+                    anchor,
+                    down_ms,
+                    saw_ll_down,
+                    ..
+                } = self.right
+                {
                     let elapsed = now_ms.saturating_sub(down_ms);
                     if elapsed > STALE_HOLD_RESET_MS {
                         self.right = RightState::Idle;
@@ -309,7 +657,22 @@ impl MouseGestureMachine {
                         };
                     }
                     if elapsed >= self.config.long_right_click_ms {
-                        self.right = RightState::LongTriggered { down_ms };
+                        if !saw_ll_down {
+                            // Upstream hook definitely swallowed WM_RBUTTONDOWN -> prove AHK/gesture tool
+                            self.external_rbutton_tool = true;
+                        }
+                        let coexist_mode = !saw_ll_down || self.external_rbutton_tool;
+                        self.right = RightState::LongTriggered {
+                            down_ms,
+                            saw_ll_down,
+                            coexist_mode,
+                        };
+                        if coexist_mode {
+                            // Arm broad suppression while held; narrowed to 320ms on actual release.
+                            self.suppress_injected_rclick_until_ms =
+                                Some(now_ms.saturating_add(STALE_HOLD_RESET_MS));
+                            self.suppress_injected_rdown_seen = false;
+                        }
                         return GestureDecision {
                             swallow: false,
                             trigger: Some(TriggerActivation {
@@ -318,6 +681,7 @@ impl MouseGestureMachine {
                             }),
                             arm_timer_ms: None,
                             cancel_timer: true,
+                            post_coexist_right_up_shield: false,
                         };
                     }
                 }
@@ -330,31 +694,69 @@ impl MouseGestureMachine {
                 injected,
             } => {
                 if injected {
+                    if self.is_suppressing_injected_rclick(now_ms) {
+                        if self.suppress_injected_rdown_seen {
+                            // Swallowed the exact 1 injected Down+Up fallback pair; disarm immediately.
+                            self.suppress_injected_rclick_until_ms = None;
+                            self.suppress_injected_rdown_seen = false;
+                        }
+                        return GestureDecision {
+                            swallow: true,
+                            ..Default::default()
+                        };
+                    }
                     return GestureDecision::default();
                 }
+
+                self.last_physical_right_up_ms = Some(now_ms);
                 let prev = self.right;
                 self.right = RightState::Idle;
                 match prev {
                     RightState::Idle => GestureDecision::default(),
-                    RightState::CancelledByDrag => GestureDecision {
+                    RightState::CancelledByDrag { .. } => GestureDecision {
                         swallow: false,
                         trigger: None,
                         arm_timer_ms: None,
                         cancel_timer: true,
+                        post_coexist_right_up_shield: false,
                     },
-                    RightState::LongTriggered { down_ms } => {
+                    RightState::LongTriggered {
+                        down_ms,
+                        coexist_mode,
+                        ..
+                    } => {
                         let fresh = now_ms.saturating_sub(down_ms) <= STALE_HOLD_RESET_MS;
-                        // Only swallow the immediate trailing WM_RBUTTONUP outside our own panel so
-                        // the host app doesn't open a native menu on top; never swallow inside our
-                        // own WebView2 window or after stale timeout.
-                        GestureDecision {
-                            swallow: fresh && !in_own_ui,
-                            trigger: None,
-                            arm_timer_ms: None,
-                            cancel_timer: true,
+                        if coexist_mode {
+                            // Never swallow physical WM_RBUTTONUP when an external RButton tool
+                            // (e.g. AHK) is active — let AHK exit KeyWait cleanly, and swallow
+                            // only its trailing injected `Send {RButton}` instead!
+                            if fresh {
+                                self.suppress_injected_rclick_until_ms =
+                                    Some(now_ms.saturating_add(COEXIST_INJECTED_SUPPRESS_MS));
+                                self.suppress_injected_rdown_seen = false;
+                            }
+                            GestureDecision {
+                                swallow: false,
+                                trigger: None,
+                                arm_timer_ms: None,
+                                cancel_timer: true,
+                                post_coexist_right_up_shield: fresh,
+                            }
+                        } else {
+                            // Standard non-AHK mode: swallow physical WM_RBUTTONUP so host app
+                            // does not open a native context menu on top of our Super Panel.
+                            GestureDecision {
+                                swallow: fresh && !in_own_ui,
+                                trigger: None,
+                                arm_timer_ms: None,
+                                cancel_timer: true,
+                                post_coexist_right_up_shield: false,
+                            }
                         }
                     }
-                    RightState::Holding { anchor, down_ms } => {
+                    RightState::Holding {
+                        anchor, down_ms, ..
+                    } => {
                         let elapsed = now_ms.saturating_sub(down_ms);
                         if self.config.long_right_click_enabled
                             && !in_own_ui
@@ -362,14 +764,31 @@ impl MouseGestureMachine {
                             && elapsed <= STALE_HOLD_RESET_MS
                             && self.within_tolerance(anchor, x, y)
                         {
-                            GestureDecision {
-                                swallow: true,
-                                trigger: Some(TriggerActivation {
-                                    source: TriggerSource::LongRightClick,
-                                    cursor: CursorPos { x, y },
-                                }),
-                                arm_timer_ms: None,
-                                cancel_timer: true,
+                            if self.external_rbutton_tool {
+                                self.suppress_injected_rclick_until_ms =
+                                    Some(now_ms.saturating_add(COEXIST_INJECTED_SUPPRESS_MS));
+                                self.suppress_injected_rdown_seen = false;
+                                GestureDecision {
+                                    swallow: false,
+                                    trigger: Some(TriggerActivation {
+                                        source: TriggerSource::LongRightClick,
+                                        cursor: CursorPos { x, y },
+                                    }),
+                                    arm_timer_ms: None,
+                                    cancel_timer: true,
+                                    post_coexist_right_up_shield: true,
+                                }
+                            } else {
+                                GestureDecision {
+                                    swallow: true,
+                                    trigger: Some(TriggerActivation {
+                                        source: TriggerSource::LongRightClick,
+                                        cursor: CursorPos { x, y },
+                                    }),
+                                    arm_timer_ms: None,
+                                    cancel_timer: true,
+                                    post_coexist_right_up_shield: false,
+                                }
                             }
                         } else {
                             GestureDecision {
@@ -377,6 +796,7 @@ impl MouseGestureMachine {
                                 trigger: None,
                                 arm_timer_ms: None,
                                 cancel_timer: true,
+                                post_coexist_right_up_shield: false,
                             }
                         }
                     }
@@ -400,6 +820,7 @@ impl MouseGestureMachine {
                     trigger: None,
                     arm_timer_ms: None,
                     cancel_timer: false,
+                    post_coexist_right_up_shield: false,
                 }
             }
             MouseEvent::MiddleUp {
@@ -429,6 +850,7 @@ impl MouseGestureMachine {
                                 }),
                                 arm_timer_ms: None,
                                 cancel_timer: false,
+                                post_coexist_right_up_shield: false,
                             }
                         } else {
                             GestureDecision {
@@ -436,6 +858,7 @@ impl MouseGestureMachine {
                                 trigger: None,
                                 arm_timer_ms: None,
                                 cancel_timer: false,
+                                post_coexist_right_up_shield: false,
                             }
                         }
                     }
@@ -444,6 +867,7 @@ impl MouseGestureMachine {
                         trigger: None,
                         arm_timer_ms: None,
                         cancel_timer: false,
+                        post_coexist_right_up_shield: false,
                     },
                     MiddleState::Idle => GestureDecision::default(),
                 }
@@ -469,6 +893,7 @@ impl MouseGestureMachine {
                     trigger: None,
                     arm_timer_ms: None,
                     cancel_timer: false,
+                    post_coexist_right_up_shield: false,
                 }
             }
             MouseEvent::XButtonUp {
@@ -503,6 +928,7 @@ impl MouseGestureMachine {
                                 }),
                                 arm_timer_ms: None,
                                 cancel_timer: false,
+                                post_coexist_right_up_shield: false,
                             }
                         } else {
                             GestureDecision {
@@ -510,6 +936,7 @@ impl MouseGestureMachine {
                                 trigger: None,
                                 arm_timer_ms: None,
                                 cancel_timer: false,
+                                post_coexist_right_up_shield: false,
                             }
                         }
                     }
@@ -520,6 +947,7 @@ impl MouseGestureMachine {
                             trigger: None,
                             arm_timer_ms: None,
                             cancel_timer: false,
+                            post_coexist_right_up_shield: false,
                         }
                     }
                     _ => GestureDecision::default(),
@@ -553,9 +981,8 @@ enum CtrlTapState {
     SecondHolding { down_ms: u64, polluted: bool },
 }
 
-/// Pure, non-swallowing double-tap Ctrl detector.
-/// Zero conflict with mouse hooks (AHK right-drag-scroll, etc.) and zero false positives on
-/// Ctrl+C / Ctrl+V / Ctrl+Click / Ctrl+Wheel / long Ctrl holds.
+/// Pure, non-swallowing double-tap Ctrl detector (opt-in only since v0.1.3 to avoid colliding
+/// with WeChat IME's default single-Ctrl Chinese/English toggle).
 #[derive(Debug, Clone)]
 pub struct DoubleTapCtrlMachine {
     enabled: bool,
@@ -613,14 +1040,11 @@ impl DoubleTapCtrlMachine {
             }
             CtrlKeyEvent::CtrlDown { now_ms, injected } => {
                 if injected {
-                    // Simulated Ctrl+C from OmniAssistant or another tool must invalidate, never trigger!
                     self.state = CtrlTapState::Idle;
                     return false;
                 }
                 match self.state {
-                    CtrlTapState::FirstHolding { .. } | CtrlTapState::SecondHolding { .. } => {
-                        // OS key auto-repeat while holding Ctrl: ignore.
-                    }
+                    CtrlTapState::FirstHolding { .. } | CtrlTapState::SecondHolding { .. } => {}
                     CtrlTapState::WaitingSecondDown { first_up_ms } => {
                         if now_ms.saturating_sub(first_up_ms) <= DOUBLE_TAP_CTRL_MAX_GAP_MS {
                             self.state = CtrlTapState::SecondHolding {
@@ -693,6 +1117,14 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
+    fn default_config_disables_double_tap_ctrl_for_wechat_ime_safety() {
+        let cfg = GestureConfig::default();
+        assert!(!cfg.double_tap_ctrl_enabled);
+        assert!(cfg.long_right_click_enabled);
+        assert!(cfg.middle_click_enabled);
+    }
+
+    #[test]
     fn short_right_click_passes_through_completely() {
         let mut sm = MouseGestureMachine::new(GestureConfig::default());
         let d1 = sm.handle(MouseEvent::RightDown {
@@ -751,10 +1183,195 @@ mod tests {
     }
 
     #[test]
+    fn raw_input_coexists_with_upstream_ahk_swallowing_rbutton_stationary_long_press() {
+        let mut sm = MouseGestureMachine::new(GestureConfig::default());
+
+        // 1. AHK's WH_MOUSE_LL swallowed physical WM_RBUTTONDOWN, so only WM_INPUT RawRightDown arrives!
+        let d_down = sm.handle(MouseEvent::RawRightDown {
+            cursor_x: 640,
+            cursor_y: 420,
+            now_ms: 1000,
+        });
+        assert_eq!(d_down.arm_timer_ms, Some(260));
+        assert!(sm.is_tracking_motion());
+
+        // 2. Stationary hold for 260ms -> triggers Super Panel & auto-detects external RButton tool
+        let tick = sm.handle(MouseEvent::TimerTick { now_ms: 1260 });
+        assert_eq!(
+            tick.trigger,
+            Some(TriggerActivation {
+                source: TriggerSource::LongRightClick,
+                cursor: CursorPos { x: 640, y: 420 }
+            })
+        );
+        assert!(sm.is_external_rbutton_tool_detected());
+
+        // 3. User releases physical RButton -> RawRightUp arms injected-click suppression & focus shield
+        let raw_up = sm.handle(MouseEvent::RawRightUp {
+            cursor_x: 640,
+            cursor_y: 420,
+            now_ms: 1350,
+        });
+        assert!(raw_up.post_coexist_right_up_shield);
+        assert!(!raw_up.swallow);
+
+        // 4. AHK emits its fallback `Send {RButton}` (LLMHF_INJECTED Down+Up) -> BOTH are cleanly swallowed!
+        let inj_down = sm.handle(MouseEvent::RightDown {
+            x: 640,
+            y: 420,
+            now_ms: 1355,
+            injected: true,
+        });
+        let inj_up = sm.handle(MouseEvent::RightUp {
+            x: 640,
+            y: 420,
+            now_ms: 1365,
+            injected: true,
+        });
+        assert!(inj_down.swallow);
+        assert!(inj_up.swallow);
+        assert!(inj_down.trigger.is_none() && inj_up.trigger.is_none());
+
+        // 5. Subsequent unrelated injected right-click (e.g. a later short right-click) passes through!
+        let later_inj = sm.handle(MouseEvent::RightDown {
+            x: 640,
+            y: 420,
+            now_ms: 1390,
+            injected: true,
+        });
+        assert!(!later_inj.swallow);
+    }
+
+    #[test]
+    fn raw_input_cancels_immediately_on_ahk_cursor_locked_drag_scroll_and_wheel() {
+        let mut sm = MouseGestureMachine::new(GestureConfig::default());
+
+        // Scenario A: Cursor stays frozen at (500, 500) by AHK, but raw HID mouse moves 40 counts
+        sm.handle(MouseEvent::RawRightDown {
+            cursor_x: 500,
+            cursor_y: 500,
+            now_ms: 1000,
+        });
+        let mv = sm.handle(MouseEvent::RawMouseDelta {
+            dx: 0,
+            dy: 40,
+            cursor_x: 500,
+            cursor_y: 500,
+            now_ms: 1040,
+        });
+        assert!(mv.cancel_timer);
+        assert!(sm
+            .handle(MouseEvent::TimerTick { now_ms: 1400 })
+            .trigger
+            .is_none());
+        let up = sm.handle(MouseEvent::RawRightUp {
+            cursor_x: 500,
+            cursor_y: 500,
+            now_ms: 1500,
+        });
+        assert!(!up.post_coexist_right_up_shield);
+
+        // Scenario B: AHK emits an injected WM_MOUSEWHEEL during right-hold -> instant cancel
+        sm.handle(MouseEvent::RawRightDown {
+            cursor_x: 500,
+            cursor_y: 500,
+            now_ms: 2000,
+        });
+        let wh = sm.handle(MouseEvent::Wheel {
+            now_ms: 2050,
+            injected: true,
+        });
+        assert!(wh.cancel_timer);
+        assert!(sm.is_external_rbutton_tool_detected());
+        assert!(sm
+            .handle(MouseEvent::TimerTick { now_ms: 2400 })
+            .trigger
+            .is_none());
+    }
+
+    #[test]
+    fn short_right_click_under_ahk_does_not_suppress_fallback_context_menu() {
+        let mut sm = MouseGestureMachine::new(GestureConfig::default());
+
+        sm.handle(MouseEvent::RawRightDown {
+            cursor_x: 300,
+            cursor_y: 300,
+            now_ms: 1000,
+        });
+        let raw_up = sm.handle(MouseEvent::RawRightUp {
+            cursor_x: 300,
+            cursor_y: 300,
+            now_ms: 1110,
+        });
+        assert!(raw_up.trigger.is_none());
+        assert!(!raw_up.post_coexist_right_up_shield);
+
+        // AHK's normal fallback right-click MUST pass through untouched!
+        let inj_down = sm.handle(MouseEvent::RightDown {
+            x: 300,
+            y: 300,
+            now_ms: 1115,
+            injected: true,
+        });
+        let inj_up = sm.handle(MouseEvent::RightUp {
+            x: 300,
+            y: 300,
+            now_ms: 1120,
+            injected: true,
+        });
+        assert!(!inj_down.swallow && !inj_up.swallow);
+    }
+
+    #[test]
+    fn downstream_ahk_never_gets_stuck_because_physical_right_up_passes_through() {
+        let mut sm = MouseGestureMachine::new(GestureConfig::default());
+        sm.set_external_rbutton_hint(true);
+
+        // OmniAssistant is ahead of AHK: both RawRightDown and physical RightDown arrive
+        sm.handle(MouseEvent::RightDown {
+            x: 400,
+            y: 400,
+            now_ms: 1000,
+            injected: false,
+        });
+        sm.handle(MouseEvent::RawRightDown {
+            cursor_x: 400,
+            cursor_y: 400,
+            now_ms: 1002,
+        });
+        let tick = sm.handle(MouseEvent::TimerTick { now_ms: 1260 });
+        assert!(tick.trigger.is_some());
+
+        // Physical RightUp MUST NOT be swallowed so downstream AHK finishes KeyWait cleanly!
+        let phys_up = sm.handle(MouseEvent::RightUp {
+            x: 400,
+            y: 400,
+            now_ms: 1320,
+            injected: false,
+        });
+        assert!(!phys_up.swallow);
+        assert!(phys_up.post_coexist_right_up_shield);
+
+        // Trailing injected fallback `Send {RButton}` from AHK IS swallowed!
+        let inj_down = sm.handle(MouseEvent::RightDown {
+            x: 400,
+            y: 400,
+            now_ms: 1325,
+            injected: true,
+        });
+        let inj_up = sm.handle(MouseEvent::RightUp {
+            x: 400,
+            y: 400,
+            now_ms: 1330,
+            injected: true,
+        });
+        assert!(inj_down.swallow && inj_up.swallow);
+    }
+
+    #[test]
     fn own_ui_guard_prevents_middle_and_right_interception_inside_super_panel() {
         let mut sm = MouseGestureMachine::new(GestureConfig::default());
 
-        // Clicking middle or holding right inside our own panel MUST pass through untouched
         let md = sm.handle_with_guard(
             MouseEvent::MiddleDown {
                 x: 200,
@@ -784,7 +1401,16 @@ mod tests {
             },
             true,
         );
+        let raw_rd = sm.handle_with_guard(
+            MouseEvent::RawRightDown {
+                cursor_x: 220,
+                cursor_y: 220,
+                now_ms: 201,
+            },
+            true,
+        );
         assert!(!rd.swallow && rd.arm_timer_ms.is_none());
+        assert!(raw_rd.arm_timer_ms.is_none());
     }
 
     #[test]
@@ -799,6 +1425,11 @@ mod tests {
             now_ms: 1000,
             injected: false,
         });
+        let r1 = sm.handle(MouseEvent::RawRightDown {
+            cursor_x: 100,
+            cursor_y: 100,
+            now_ms: 1001,
+        });
         let tick = sm.handle(MouseEvent::TimerTick { now_ms: 1400 });
         let d2 = sm.handle(MouseEvent::RightUp {
             x: 100,
@@ -807,6 +1438,7 @@ mod tests {
             injected: false,
         });
         assert!(!d1.swallow && d1.arm_timer_ms.is_none());
+        assert!(r1.arm_timer_ms.is_none());
         assert!(tick.trigger.is_none());
         assert!(!d2.swallow && d2.trigger.is_none());
     }
@@ -820,7 +1452,6 @@ mod tests {
             now_ms: 1000,
             injected: false,
         });
-        // Simulate 6s UAC pause where RightUp was lost, then user moves/releases later
         let up = sm.handle(MouseEvent::RightUp {
             x: 100,
             y: 100,
@@ -838,7 +1469,6 @@ mod tests {
             ..Default::default()
         });
 
-        // XButton1 must pass through untouched
         let b1 = sm.handle(MouseEvent::XButtonDown {
             button: 1,
             x: 10,
@@ -848,7 +1478,6 @@ mod tests {
         });
         assert!(!b1.swallow);
 
-        // XButton2 triggers SideButton
         let b2d = sm.handle(MouseEvent::XButtonDown {
             button: 2,
             x: 300,
@@ -877,7 +1506,6 @@ mod tests {
     fn double_tap_ctrl_triggers_cleanly_and_ignores_ctrl_c_and_long_holds() {
         let mut dt = DoubleTapCtrlMachine::new(true);
 
-        // Clean double tap -> triggers once
         assert!(!dt.handle(CtrlKeyEvent::CtrlDown {
             now_ms: 1000,
             injected: false
@@ -895,7 +1523,6 @@ mod tests {
             injected: false
         }));
 
-        // Ctrl+C twice in quick succession -> MUST NOT trigger
         assert!(!dt.handle(CtrlKeyEvent::CtrlDown {
             now_ms: 2000,
             injected: false
@@ -915,7 +1542,6 @@ mod tests {
             injected: false
         }));
 
-        // Key auto-repeat while holding Ctrl -> MUST NOT trigger
         assert!(!dt.handle(CtrlKeyEvent::CtrlDown {
             now_ms: 3000,
             injected: false
@@ -929,7 +1555,6 @@ mod tests {
             injected: false
         }));
 
-        // Injected Ctrl+C (simulated copy) -> MUST NOT trigger
         assert!(!dt.handle(CtrlKeyEvent::CtrlDown {
             now_ms: 4000,
             injected: true
@@ -1034,7 +1659,7 @@ mod tests {
                 long_right_click_ms: threshold,
                 move_tolerance_px: 8,
                 middle_click_enabled: true,
-                double_tap_ctrl_enabled: true,
+                double_tap_ctrl_enabled: false,
                 side_button_trigger: SideButtonTrigger::None,
             });
             let d1 = sm.handle(MouseEvent::RightDown { x, y, now_ms: 10_000, injected: false });
@@ -1046,7 +1671,7 @@ mod tests {
         }
 
         #[test]
-        fn injected_events_are_always_ignored(
+        fn injected_events_without_prior_coexist_trigger_are_never_swallowed(
             x in -1000i32..1000i32,
             y in -1000i32..1000i32,
             t in 0u64..100_000u64,

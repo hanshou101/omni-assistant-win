@@ -24,7 +24,7 @@ pub struct ActionSettings {
     pub long_right_click_move_tolerance_px: i32,
     #[serde(default = "default_true")]
     pub middle_click_enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub double_tap_ctrl_enabled: bool,
     #[serde(default = "default_side_button_trigger")]
     pub side_button_trigger: String,
@@ -70,7 +70,7 @@ impl Default for ActionSettings {
             long_right_click_ms: default_long_right_click_ms(),
             long_right_click_move_tolerance_px: default_long_right_click_move_tolerance_px(),
             middle_click_enabled: default_true(),
-            double_tap_ctrl_enabled: default_true(),
+            double_tap_ctrl_enabled: false,
             side_button_trigger: default_side_button_trigger(),
             auto_hide_on_blur: default_true(),
             clipboard_hotkey: default_clipboard_hotkey(),
@@ -160,7 +160,8 @@ settings:
   longRightClickMs: 260
   longRightClickMoveTolerancePx: 8
   middleClickEnabled: true
-  doubleTapCtrlEnabled: true
+  # 默认关闭：Win10 微信输入法默认使用 Ctrl 切换中英文，避免误触发（如使用其他输入法可按需开启）
+  doubleTapCtrlEnabled: false
   sideButtonTrigger: "none"
   autoHideOnBlur: true
   clipboardHotkey: "Alt+Q"
@@ -738,7 +739,7 @@ actions:
 "#;
         let legacy = parse_and_validate_yaml(legacy_yaml).unwrap();
         assert!(legacy.settings.long_right_click_enabled);
-        assert!(legacy.settings.double_tap_ctrl_enabled);
+        assert!(!legacy.settings.double_tap_ctrl_enabled);
         assert!(legacy.settings.auto_hide_on_blur);
         let legacy_beg = match_prefix_command(&legacy, "beg 卡死排查").unwrap();
         assert_eq!(legacy_beg.action.id, "obsidian-buerguo");

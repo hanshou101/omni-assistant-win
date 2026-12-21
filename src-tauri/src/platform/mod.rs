@@ -58,6 +58,17 @@ impl MouseHookHandle {
         #[cfg(not(windows))]
         let _ = active;
     }
+
+    pub fn is_raw_input_active(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.inner.is_raw_input_active()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
 }
 
 pub struct ClipboardMonitorHandle {
@@ -81,18 +92,24 @@ impl ClipboardMonitorHandle {
     }
 }
 
-pub fn start_mouse_hook<F>(config: GestureConfig, on_trigger: F) -> Result<MouseHookHandle, String>
+pub fn start_mouse_hook<F, G>(
+    config: GestureConfig,
+    on_trigger: F,
+    on_coexist_right_up: G,
+) -> Result<MouseHookHandle, String>
 where
     F: Fn(TriggerActivation) + Send + 'static,
+    G: Fn() + Send + Sync + 'static,
 {
     #[cfg(windows)]
     {
-        let inner = windows::mouse_hook::WinMouseHook::start(config, on_trigger)?;
+        let inner =
+            windows::mouse_hook::WinMouseHook::start(config, on_trigger, on_coexist_right_up)?;
         Ok(MouseHookHandle { inner })
     }
     #[cfg(not(windows))]
     {
-        let _ = (config, on_trigger);
+        let _ = (config, on_trigger, on_coexist_right_up);
         Ok(MouseHookHandle { _marker: () })
     }
 }
@@ -210,6 +227,40 @@ pub fn is_autohotkey_running() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+pub fn is_current_process_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        windows::foreground::is_current_process_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn is_autohotkey_elevated_above_self() -> bool {
+    #[cfg(windows)]
+    {
+        windows::foreground::is_autohotkey_elevated_above_self()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn relaunch_as_administrator(exe_path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::foreground::relaunch_as_administrator(exe_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_path;
+        Err("管理员权限重启仅在 Windows 平台可用".to_string())
     }
 }
 

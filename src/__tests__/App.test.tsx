@@ -157,20 +157,52 @@ describe("Super Panel App", () => {
     expect(screen.getByText(/SIGINT/)).toBeInTheDocument();
   });
 
-  it("supports pinning the panel, clicking close button, and 1-click disabling long right-click on AHK conflict", async () => {
+  it("supports pinning, close button, elevated-AHK 1-click elevation, and SetupUpdatePanel auto-update + plugin sync", async () => {
     const user = userEvent.setup();
-    const api = makeMockApi(undefined, { ahkDetected: true });
+    const api = makeMockApi(undefined, {
+      ahkDetected: true,
+      ahkElevatedAboveSelf: true,
+      latestUpdate: {
+        currentVersion: "0.1.3",
+        latestVersion: "0.1.4",
+        hasUpdate: true,
+        releaseUrl: "https://github.com/hanshou101/omni-assistant-win/releases/tag/v0.1.4",
+        releaseNotes: "notes",
+        checkedAt: "2026-12-21T10:00:00Z",
+      },
+    });
     render(<App api={api} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("ahk-conflict-notice")).toBeInTheDocument();
+      expect(screen.getByTestId("elevated-ahk-notice")).toBeInTheDocument();
+      expect(screen.getByTestId("update-banner-notice")).toBeInTheDocument();
     });
 
     await user.click(screen.getByTestId("panel-pin-btn"));
     expect(api.setPanelPinned).toHaveBeenCalledWith(true);
 
-    await user.click(screen.getByTestId("disable-long-right-click-btn"));
-    expect(api.updateTriggerSettings).toHaveBeenCalledWith({ longRightClickEnabled: false });
+    // Open Setup & Update subpanel and test Vault discovery + plugin sync + check update
+    await user.click(screen.getByTestId("status-setup-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-update-panel")).toBeInTheDocument();
+      expect(screen.getByDisplayValue("D:\\DemoVault")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId("btn-check-update"));
+    expect(api.checkForUpdate).toHaveBeenCalledTimes(1);
+
+    await user.type(screen.getByTestId("input-plugin-source"), "D:\\dist\\omni-assistant");
+    await user.click(screen.getByTestId("btn-sync-plugin"));
+    expect(api.syncObsidianPlugin).toHaveBeenCalledWith({
+      vaultPath: "D:\\DemoVault",
+      kind: "local_dir",
+      location: "D:\\dist\\omni-assistant",
+      authToken: undefined,
+      autoSyncOnStartup: false,
+    });
+
+    await user.click(screen.getByTestId("btn-relaunch-admin"));
+    expect(api.relaunchAsAdmin).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByTestId("panel-close-btn"));
     expect(api.hidePanelAndRestoreFocus).toHaveBeenCalled();

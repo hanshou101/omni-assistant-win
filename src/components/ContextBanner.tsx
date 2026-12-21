@@ -1,4 +1,4 @@
-import type { ContextPayload, TriggerSource } from "../types/protocol";
+import type { ContextPayload, TriggerSource, UpdateCheckResult } from "../types/protocol";
 
 const TRIGGER_LABELS: Record<TriggerSource, string> = {
   long_right_click: "长按右键",
@@ -15,24 +15,28 @@ interface ContextBannerProps {
   context: ContextPayload;
   pinned?: boolean;
   autoHideOnBlur?: boolean;
-  showAhkConflictHint?: boolean;
+  showElevatedAhkHint?: boolean;
+  availableUpdate?: UpdateCheckResult | null;
   onCopyPixel?: (hex: string) => void;
   onTogglePin?: () => void;
   onClose?: () => void;
-  onDisableLongRightClick?: () => void;
-  onDismissAhkHint?: () => void;
+  onRelaunchAsAdmin?: () => void;
+  onDismissElevatedAhkHint?: () => void;
+  onApplyUpdate?: () => void;
 }
 
 export function ContextBanner({
   context,
   pinned = false,
   autoHideOnBlur = true,
-  showAhkConflictHint = false,
+  showElevatedAhkHint = false,
+  availableUpdate = null,
   onCopyPixel,
   onTogglePin,
   onClose,
-  onDisableLongRightClick,
-  onDismissAhkHint,
+  onRelaunchAsAdmin,
+  onDismissElevatedAhkHint,
+  onApplyUpdate,
 }: ContextBannerProps) {
   const triggerLabel = TRIGGER_LABELS[context.trigger] ?? context.trigger;
 
@@ -143,28 +147,46 @@ export function ContextBanner({
         </div>
       )}
 
-      {showAhkConflictHint && (
-        <div className="ahk-conflict-notice" role="status" data-testid="ahk-conflict-notice">
+      {availableUpdate?.hasUpdate && (
+        <div className="update-banner-notice" role="status" data-testid="update-banner-notice">
           <span>
-            检测到 AutoHotkey 正在运行：如 AHK 占用了右键手势，建议关闭长按右键（改用中键 / 双击 Ctrl / Alt+Q）。
+            ✨ 发现新版本 v{availableUpdate.latestVersion}（当前 v{availableUpdate.currentVersion}），支持内置一键下载校验更新
+          </span>
+          {onApplyUpdate && (
+            <button
+              type="button"
+              className="ahk-action-btn"
+              data-testid="banner-apply-update-btn"
+              onClick={onApplyUpdate}
+            >
+              一键更新
+            </button>
+          )}
+        </div>
+      )}
+
+      {showElevatedAhkHint && (
+        <div className="ahk-conflict-notice" role="status" data-testid="elevated-ahk-notice">
+          <span>
+            已启用 Raw Input 免改 AHK 脚本共存（Chrome/桌面等普通窗口已直接生效）；检测到 AHK 以管理员运行，若需在管理员窗口同样零盲区生效可同级提权。
           </span>
           <div className="ahk-notice-actions">
-            {onDisableLongRightClick && (
+            {onRelaunchAsAdmin && (
               <button
                 type="button"
                 className="ahk-action-btn"
-                data-testid="disable-long-right-click-btn"
-                onClick={onDisableLongRightClick}
+                data-testid="relaunch-admin-banner-btn"
+                onClick={onRelaunchAsAdmin}
               >
-                关闭长按右键
+                以管理员重启
               </button>
             )}
-            {onDismissAhkHint && (
+            {onDismissElevatedAhkHint && (
               <button
                 type="button"
                 className="ahk-dismiss-btn"
                 aria-label="忽略提示"
-                onClick={onDismissAhkHint}
+                onClick={onDismissElevatedAhkHint}
               >
                 ✕
               </button>

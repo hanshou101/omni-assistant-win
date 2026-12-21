@@ -7,6 +7,7 @@ export function makeMockApi(
   bootstrapOverrides?: Partial<BootstrapState>,
 ): OmniBridgeApi {
   const bootstrap: BootstrapState = {
+    appVersion: "0.1.3",
     context: {
       version: "1.0",
       capturedAt: "2026-12-21T05:00:00Z",
@@ -30,7 +31,7 @@ export function makeMockApi(
         longRightClickMs: 260,
         longRightClickMoveTolerancePx: 8,
         middleClickEnabled: true,
-        doubleTapCtrlEnabled: true,
+        doubleTapCtrlEnabled: false,
         sideButtonTrigger: "none",
         autoHideOnBlur: true,
         clipboardHotkey: "Alt+Q",
@@ -88,6 +89,8 @@ export function makeMockApi(
     },
     settings: {
       theme: "system",
+      autoCheckUpdate: true,
+      autoInstallUpdate: false,
       enableWebviewLowMemory: false,
       webviewLowMemoryDelaySecs: 60,
       extraTerminalBlacklist: [],
@@ -95,8 +98,12 @@ export function makeMockApi(
     homeDir: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant",
     actionsPath: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant\\actions.yaml",
     ahkDetected: false,
+    ahkElevatedAboveSelf: false,
+    isElevated: false,
+    rawInputActive: true,
     panelPinned: false,
     autostartEnabled: false,
+    latestUpdate: null,
     ...bootstrapOverrides,
   };
 
@@ -134,6 +141,41 @@ export function makeMockApi(
       missingRoots: ["Software\\Classes\\*\\shell\\OmniAssistant"],
     }),
     updateLocalSettings: vi.fn().mockImplementation(async (s) => s),
+    checkForUpdate: vi.fn().mockResolvedValue({
+      currentVersion: "0.1.3",
+      latestVersion: "0.1.4",
+      hasUpdate: true,
+      releaseUrl: "https://github.com/hanshou101/omni-assistant-win/releases/tag/v0.1.4",
+      releaseNotes: "Release notes",
+      checkedAt: "2026-12-21T10:00:00Z",
+    }),
+    applyUpdate: vi.fn().mockResolvedValue({
+      updated: true,
+      restarting: true,
+      targetVersion: "0.1.4",
+      mode: "portable",
+      sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      message: "已自动更新至 v0.1.4（SHA256 已校验），正在重启生效",
+    }),
+    discoverObsidianVaults: vi.fn().mockResolvedValue([
+      {
+        name: "DemoVault",
+        path: "D:\\DemoVault",
+        open: true,
+        pluginInstalled: true,
+        pluginVersion: "0.1.2",
+        pluginEnabled: true,
+      },
+    ]),
+    syncObsidianPlugin: vi.fn().mockResolvedValue({
+      ok: true,
+      vaultPath: "D:\\DemoVault",
+      pluginDir: "D:\\DemoVault\\.obsidian\\plugins\\omni-assistant",
+      version: "0.1.2",
+      enabledInCommunityPlugins: true,
+      message: "已将万能助手 Obsidian 插件 v0.1.2 同步至目标 Vault 并自动启用",
+    }),
+    relaunchAsAdmin: vi.fn().mockResolvedValue(undefined),
     copyToClipboard: vi.fn().mockResolvedValue(undefined),
     runOcrOnContext: vi.fn().mockResolvedValue({
       text: "离线OCR测试结果",
@@ -274,6 +316,8 @@ export function makeMockApi(
     onVlmStreamChunk: vi.fn().mockResolvedValue(() => {}),
     onMultimodalResult: vi.fn().mockResolvedValue(() => {}),
     onPanelPinned: vi.fn().mockResolvedValue(() => {}),
+    onUpdateAvailable: vi.fn().mockResolvedValue(() => {}),
+    onUpdateProgress: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };
 }
