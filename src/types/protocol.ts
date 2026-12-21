@@ -153,6 +153,14 @@ export interface LocalSettings {
   vaultPath?: string;
   webviewLowMemoryDelaySecs: number;
   extraTerminalBlacklist: string[];
+  hasStandaloneVlm?: boolean;
+  vlmProvider?: string;
+  vlmBaseUrl?: string;
+  vlmModel?: string;
+  hasMediaTranscribe?: boolean;
+  mediaTranscribeProvider?: string;
+  mediaTranscribeEndpoint?: string;
+  mediaTranscribeModel?: string;
 }
 
 export interface BootstrapState {
@@ -196,6 +204,269 @@ export type UrlExpansionOutcome =
       fallback?: string;
     };
 
+// ---------- Wave 2 Multimodal Types ----------
+
+export interface OcrWordBox {
+  text: string;
+  rect: ScreenRect;
+}
+
+export interface OcrLineResult {
+  text: string;
+  rawText: string;
+  words: OcrWordBox[];
+}
+
+export interface OcrResultPayload {
+  text: string;
+  rawText: string;
+  language: string;
+  lines: OcrLineResult[];
+  elapsedMs: number;
+  sourceLabel: string;
+  imageDataUrl?: string;
+  imageTempPath?: string;
+  imageWidth: number;
+  imageHeight: number;
+}
+
+export type VlmProvider = "open_ai" | "gemini";
+export type VlmConfigSource = "obsidian_bridge" | "local_settings";
+
+export interface VlmConfigStatus {
+  configured: boolean;
+  source?: VlmConfigSource;
+  provider?: VlmProvider;
+  model?: string;
+  baseUrl?: string;
+  message: string;
+  setupHint?: string;
+}
+
+export interface StandaloneVlmConfig {
+  provider: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface VlmPreset {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface VlmChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface VlmStreamEvent {
+  requestId: string;
+  delta: string;
+  done: boolean;
+  error?: string;
+  model?: string;
+  source?: VlmConfigSource;
+}
+
+export interface StartVlmStreamRequest {
+  requestId: string;
+  prompt: string;
+  history: VlmChatTurn[];
+  imageDataUrl?: string;
+  imageTempPath?: string;
+  mediaMime?: string;
+}
+
+export type SnapCandidateKind = "uia_element" | "window";
+
+export interface SnapCandidateRect {
+  rect: ScreenRect;
+  kind: SnapCandidateKind;
+  label?: string;
+}
+
+export type SnipMode = "toolbar" | "ocr" | "vlm" | "qr" | "pin";
+
+export interface SnipSessionSnapshot {
+  bounds: ScreenRect;
+  mode: SnipMode;
+  wgcSupported: boolean;
+  backgroundDataUrl: string;
+  uiaRects: SnapCandidateRect[];
+  windowRects: SnapCandidateRect[];
+}
+
+export interface FinishSnipRequest {
+  region: ScreenRect;
+  action: "pin" | "ocr" | "vlm" | "qr" | "copy" | "archive";
+}
+
+export interface FinishSnipResponse {
+  ok: boolean;
+  message: string;
+  pinId?: string;
+}
+
+export interface PinImagePayload {
+  id: string;
+  width: number;
+  height: number;
+  dataUrl: string;
+  tempPath: string;
+}
+
+export interface QrCodeMatch {
+  content: string;
+  isUrl: boolean;
+  version: number;
+  eccLevel: number;
+  bounds: [CursorPos, CursorPos, CursorPos, CursorPos];
+}
+
+export interface QrScanResult {
+  codes: QrCodeMatch[];
+  elapsedMs: number;
+  sourceLabel: string;
+  imageWidth: number;
+  imageHeight: number;
+}
+
+export interface SampledColor {
+  hex: string;
+  rgb: [number, number, number];
+  rgbCss: string;
+  hslCss: string;
+  contrastHex: string;
+}
+
+export interface PixelMagnifierPatch {
+  centerX: number;
+  centerY: number;
+  gridSize: number;
+  pixelsHex: string[];
+  centerColor: SampledColor;
+}
+
+export type ImageProcessOp =
+  | "compress_lossless"
+  | "compress_lossy"
+  | "convert_webp"
+  | "to_data_uri_base64";
+
+export interface ImageProcessResult {
+  op: ImageProcessOp;
+  sourcePath: string;
+  outputPath?: string;
+  originalBytes: number;
+  outputBytes: number;
+  savingsPercent: number;
+  dataUri?: string;
+  width: number;
+  height: number;
+  mime: string;
+  message: string;
+}
+
+export interface PdfQuickInfo {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  pdfVersion: string;
+  pageCountEstimate: number;
+  title?: string;
+  author?: string;
+  textPreview: string;
+  canSendToVlm: boolean;
+}
+
+export interface MediaQuickInfo {
+  path: string;
+  fileName: string;
+  ext: string;
+  mediaKind: "audio" | "video";
+  mime: string;
+  sizeBytes: number;
+  durationSecs?: number;
+  sampleRateHz?: number;
+  channels?: number;
+  containerSummary: string;
+  transcribeSupported: boolean;
+}
+
+export type MultimodalFileInspect =
+  | {
+      kind: "image";
+      path: string;
+      fileName: string;
+      sizeBytes: number;
+      width: number;
+      height: number;
+      mime: string;
+      previewDataUrl: string;
+    }
+  | ({ kind: "pdf" } & PdfQuickInfo)
+  | ({ kind: "media" } & MediaQuickInfo)
+  | {
+      kind: "unsupported";
+      path: string;
+      fileName: string;
+      sizeBytes: number;
+      message: string;
+    };
+
+export type MultimodalCategory =
+  | "image"
+  | "pdf"
+  | "audio"
+  | "video"
+  | "text_or_url"
+  | "mixed_files"
+  | "empty";
+
+export interface MultimodalRouteHint {
+  category: MultimodalCategory;
+  badgeLabel: string;
+  recommendedActionIds: string[];
+  primaryFilePath?: string;
+  supportsOcr: boolean;
+  supportsVlm: boolean;
+  supportsQr: boolean;
+  supportsImageProcess: boolean;
+  supportsMediaTranscribe: boolean;
+}
+
+export interface MediaTranscribeConfig {
+  provider: "openai_whisper" | "gemini_multimodal" | "custom_http";
+  endpointUrl: string;
+  apiKey?: string;
+  model: string;
+  language?: string;
+}
+
+export type OpenVlmBubblePayload = {
+  kind: "open_vlm_bubble";
+  configStatus: VlmConfigStatus;
+  presets: VlmPreset[];
+  initialPrompt?: string;
+  imageDataUrl?: string;
+  imageTempPath?: string;
+  mediaMime?: string;
+  mediaLabel?: string;
+  pdfInfo?: PdfQuickInfo;
+};
+
+export type FileProcessPanelPayload = {
+  kind: "file_process_panel";
+  inspect: MultimodalFileInspect;
+  routeHint: MultimodalRouteHint;
+  hasMediaTranscribe: boolean;
+  mediaTranscribeProvider?: string;
+  mediaTranscribeEndpoint?: string;
+  mediaTranscribeModel?: string;
+};
+
 export type ActionExecutionResult =
   | {
       kind: "opened_urls";
@@ -222,9 +493,18 @@ export type ActionExecutionResult =
       message?: string;
     }
   | {
-      kind: "wave2_extension_slot";
-      slot: string;
-      actionName: string;
+      kind: "ocr_result";
+      result: OcrResultPayload;
+    }
+  | {
+      kind: "qr_result";
+      result: QrScanResult;
+    }
+  | OpenVlmBubblePayload
+  | FileProcessPanelPayload
+  | {
+      kind: "launch_overlay";
+      overlay: "snip" | "eyedropper";
+      mode?: string;
       message: string;
-      pixelHex?: string;
     };

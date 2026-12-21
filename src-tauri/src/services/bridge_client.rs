@@ -284,7 +284,6 @@ impl BridgeClient {
             .map_err(|e| format!("解析驾驶舱命令响应失败: {e}"))
     }
 
-    #[allow(dead_code)]
     pub async fn fetch_ai_config(&self) -> Result<AiConfigResponse, String> {
         let discovery = self.read_discovery()?;
         let url = build_loopback_url(discovery.port, "/api/ai-config")?;

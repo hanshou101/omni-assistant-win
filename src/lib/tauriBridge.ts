@@ -8,7 +8,23 @@ import type {
   ContextMenuStatus,
   ContextPayload,
   ExecuteActionRequest,
+  FinishSnipRequest,
+  FinishSnipResponse,
+  ImageProcessOp,
+  ImageProcessResult,
   LocalSettings,
+  MediaTranscribeConfig,
+  MultimodalFileInspect,
+  OcrResultPayload,
+  PinImagePayload,
+  PixelMagnifierPatch,
+  QrScanResult,
+  ScreenRect,
+  SnipSessionSnapshot,
+  StandaloneVlmConfig,
+  StartVlmStreamRequest,
+  VlmConfigStatus,
+  VlmStreamEvent,
 } from "../types/protocol";
 
 export const EVENT_CONTEXT_UPDATED = "omni://context-updated";
@@ -16,6 +32,8 @@ export const EVENT_ACTIONS_UPDATED = "omni://actions-updated";
 export const EVENT_ACTIONS_ERROR = "omni://actions-error";
 export const EVENT_BRIDGE_UPDATED = "omni://bridge-updated";
 export const EVENT_ACTION_TOAST = "omni://action-toast";
+export const EVENT_VLM_STREAM_CHUNK = "omni://vlm-stream-chunk";
+export const EVENT_MULTIMODAL_RESULT = "omni://multimodal-result";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -32,11 +50,45 @@ export interface OmniBridgeApi {
   uninstallContextMenu(): Promise<ContextMenuStatus>;
   updateLocalSettings(settings: LocalSettings): Promise<LocalSettings>;
   copyToClipboard(text: string): Promise<void>;
+
+  // Wave 2 Multimodal commands
+  runOcrOnContext(preferredLang?: string, imagePath?: string): Promise<OcrResultPayload>;
+  getVlmConfigStatus(): Promise<VlmConfigStatus>;
+  saveStandaloneVlmConfig(config: StandaloneVlmConfig): Promise<VlmConfigStatus>;
+  startVlmStream(request: StartVlmStreamRequest): Promise<VlmConfigStatus>;
+  cancelVlmStream(requestId: string): Promise<void>;
+  startSnipSession(mode?: string): Promise<SnipSessionSnapshot>;
+  getSnipSessionSnapshot(): Promise<SnipSessionSnapshot>;
+  probeUiaRectAt(x: number, y: number): Promise<ScreenRect | null>;
+  finishSnipRegion(request: FinishSnipRequest): Promise<FinishSnipResponse>;
+  cancelSnipSession(): Promise<void>;
+  startEyedropperSession(): Promise<SnipSessionSnapshot>;
+  sampleEyedropperPatch(x: number, y: number): Promise<PixelMagnifierPatch>;
+  pickEyedropperColor(colorValue: string): Promise<void>;
+  cancelEyedropperSession(): Promise<void>;
+  getPinImage(pinId: string): Promise<PinImagePayload>;
+  resizePinWindow(pinId: string, width: number, height: number): Promise<void>;
+  closePinWindow(pinId: string): Promise<void>;
+  pinCopyImage(pinId: string): Promise<string>;
+  pinSaveImage(pinId: string): Promise<string>;
+  pinArchiveToVault(pinId: string): Promise<string>;
+  pinHandoffToPanel(pinId: string, target: "ocr" | "vlm" | "qr"): Promise<void>;
+  decodeQrCurrentContext(imagePath?: string): Promise<QrScanResult>;
+  inspectMultimodalFile(path: string): Promise<MultimodalFileInspect>;
+  processImageFile(path: string, op: ImageProcessOp, quality?: number): Promise<ImageProcessResult>;
+  archivePathToVault(path: string): Promise<string>;
+  saveMediaTranscribeConfig(config: MediaTranscribeConfig): Promise<LocalSettings>;
+  runMediaTranscribe(path: string): Promise<string>;
+  openPdfInVlm(path: string): Promise<ActionExecutionResult>;
+
+  // Backend push events
   onContextUpdated(cb: (payload: ContextPayload) => void): Promise<UnlistenFn>;
   onActionsUpdated(cb: (config: ActionsConfig) => void): Promise<UnlistenFn>;
   onActionsError(cb: (message: string) => void): Promise<UnlistenFn>;
   onBridgeUpdated(cb: (status: BridgeStatusSummary) => void): Promise<UnlistenFn>;
   onActionToast(cb: (toast: { ok: boolean; message: string }) => void): Promise<UnlistenFn>;
+  onVlmStreamChunk(cb: (event: VlmStreamEvent) => void): Promise<UnlistenFn>;
+  onMultimodalResult(cb: (result: ActionExecutionResult) => void): Promise<UnlistenFn>;
 }
 
 const noopUnlisten: UnlistenFn = () => {};
@@ -53,8 +105,53 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     installContextMenu: () => invoke<ContextMenuStatus>("install_context_menu"),
     uninstallContextMenu: () => invoke<ContextMenuStatus>("uninstall_context_menu"),
     updateLocalSettings: (settings) =>
-      invoke<LocalSettings>("update_local_settings", { settings }),
+      invoke<LocalSettings>("update_local_settings", {
+        settings: {
+          theme: settings.theme,
+          vaultPath: settings.vaultPath,
+          webviewLowMemoryDelaySecs: settings.webviewLowMemoryDelaySecs,
+          extraTerminalBlacklist: settings.extraTerminalBlacklist,
+        },
+      }),
     copyToClipboard: (text) => invoke<void>("copy_to_clipboard", { text }),
+
+    runOcrOnContext: (preferredLang, imagePath) =>
+      invoke<OcrResultPayload>("run_ocr_on_context", { preferredLang, imagePath }),
+    getVlmConfigStatus: () => invoke<VlmConfigStatus>("get_vlm_config_status"),
+    saveStandaloneVlmConfig: (config) =>
+      invoke<VlmConfigStatus>("save_standalone_vlm_config", { config }),
+    startVlmStream: (request) => invoke<VlmConfigStatus>("start_vlm_stream", { request }),
+    cancelVlmStream: (requestId) => invoke<void>("cancel_vlm_stream", { requestId }),
+    startSnipSession: (mode) => invoke<SnipSessionSnapshot>("start_snip_session", { mode }),
+    getSnipSessionSnapshot: () => invoke<SnipSessionSnapshot>("get_snip_session_snapshot"),
+    probeUiaRectAt: (x, y) => invoke<ScreenRect | null>("probe_uia_rect_at", { x, y }),
+    finishSnipRegion: (request) => invoke<FinishSnipResponse>("finish_snip_region", { request }),
+    cancelSnipSession: () => invoke<void>("cancel_snip_session"),
+    startEyedropperSession: () => invoke<SnipSessionSnapshot>("start_eyedropper_session"),
+    sampleEyedropperPatch: (x, y) =>
+      invoke<PixelMagnifierPatch>("sample_eyedropper_patch", { x, y }),
+    pickEyedropperColor: (colorValue) => invoke<void>("pick_eyedropper_color", { colorValue }),
+    cancelEyedropperSession: () => invoke<void>("cancel_eyedropper_session"),
+    getPinImage: (pinId) => invoke<PinImagePayload>("get_pin_image", { pinId }),
+    resizePinWindow: (pinId, width, height) =>
+      invoke<void>("resize_pin_window", { pinId, width, height }),
+    closePinWindow: (pinId) => invoke<void>("close_pin_window", { pinId }),
+    pinCopyImage: (pinId) => invoke<string>("pin_copy_image", { pinId }),
+    pinSaveImage: (pinId) => invoke<string>("pin_save_image", { pinId }),
+    pinArchiveToVault: (pinId) => invoke<string>("pin_archive_to_vault", { pinId }),
+    pinHandoffToPanel: (pinId, target) => invoke<void>("pin_handoff_to_panel", { pinId, target }),
+    decodeQrCurrentContext: (imagePath) =>
+      invoke<QrScanResult>("decode_qr_current_context", { imagePath }),
+    inspectMultimodalFile: (path) =>
+      invoke<MultimodalFileInspect>("inspect_multimodal_file_cmd", { path }),
+    processImageFile: (path, op, quality) =>
+      invoke<ImageProcessResult>("process_image_file_cmd", { request: { path, op, quality } }),
+    archivePathToVault: (path) => invoke<string>("archive_path_to_vault", { path }),
+    saveMediaTranscribeConfig: (config) =>
+      invoke<LocalSettings>("save_media_transcribe_config", { config }),
+    runMediaTranscribe: (path) => invoke<string>("run_media_transcribe", { path }),
+    openPdfInVlm: (path) => invoke<ActionExecutionResult>("open_pdf_in_vlm", { path }),
+
     onContextUpdated: (cb) =>
       isTauriRuntime()
         ? listen<ContextPayload>(EVENT_CONTEXT_UPDATED, (e) => cb(e.payload))
@@ -74,6 +171,14 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onActionToast: (cb) =>
       isTauriRuntime()
         ? listen<{ ok: boolean; message: string }>(EVENT_ACTION_TOAST, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onVlmStreamChunk: (cb) =>
+      isTauriRuntime()
+        ? listen<VlmStreamEvent>(EVENT_VLM_STREAM_CHUNK, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onMultimodalResult: (cb) =>
+      isTauriRuntime()
+        ? listen<ActionExecutionResult>(EVENT_MULTIMODAL_RESULT, (e) => cb(e.payload))
         : Promise.resolve(noopUnlisten),
   };
 }

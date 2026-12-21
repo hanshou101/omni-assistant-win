@@ -2,21 +2,41 @@
 
 基于 **Rust + Tauri v2 + React/TypeScript/Vite** 构建的 Windows 原生桌面超级面板与多模态效率引擎，灵感源自 uTools / Quicker / Snipaste，支持 Obsidian 关闭时 100% 独立秒开与 Obsidian 开启时零切窗双向联动。
 
-## 核心特性（Wave 1-A）
+## 核心特性（Wave 1 + Wave 2 全量交付）
 
+### 原生触发与系统内核（Wave 1）
 - **低开销托盘常驻与 WebView2 内存降载**：关闭窗口自动隐藏至系统托盘；隐藏超过 60 秒主动调用 `ICoreWebView2_19::SetMemoryUsageTargetLevel(Low)`，唤起前切回 `Normal`。
 - **独立 OS 线程 `WH_MOUSE_LL` 钩子**：默认长按右键（≥260ms、移动容差 ≤8px）或点击鼠标中键唤起游标旁高 DPI 多屏超级面板；短按右键与右键拖拽原样放行，回调微秒级非阻塞返回。
 - **分层多模态上下文捕获（`ContextPayload` v1.0）**：
   - 桌面图标与资源管理器选定文件：COM `IShellWindows`（含 `SWC_DESKTOP = 8`）零剪贴板读取路径与分类。
   - 跨软件选中文本：优先 `IUIAutomation` `TextPattern.GetSelection()`；终端黑名单（`wt.exe`/`cmd.exe`/`powershell.exe`/`pwsh.exe`/`bash.exe`/`ssh.exe` 等）**严格禁止模拟 `Ctrl+C`** 防发 `SIGINT`；非终端窗口采用 `GetClipboardSequenceNumber()` + 纯 `CF_UNICODETEXT` 备份还原。
   - 剪贴板 3 秒自动带入全局快捷键（默认 `Alt+Q`），支持文本 / URL / 位图 / 文件列表多格式感知。
-  - 预探游标处 `IUIAutomation::ElementFromPoint` 元素矩形与像素色值（`targetRect` / `pixelHex`），供 Wave 2 多模态无缝消费。
-- **Win10 原生 `HKCU` 级联右键菜单（免管理员权限）**：托盘或面板一键写入 / 干净卸载 `HKCU\Software\Classes\{*,Directory,Directory\Background,DesktopBackground}\shell\OmniAssistant`。
-- **声明式 `actions.yaml` 与 L1/L2 动作执行器**：
-  - 首次启动自动在 `%LOCALAPPDATA%\OmniAssistant\actions.yaml`（可通过 `OMNI_ASSISTANT_HOME` 覆写）生成默认动作表，支持文件监听热重载。
-  - **L1 独立秒开**：Google AI 搜索 (`udm=50`)、Google 纯网页 (`udm=14`)、Perplexity、ChatGPT、Claude、Grok、双引擎并发对比、窗口置顶 (`HWND_TOPMOST`)、洗净剪贴板纯文本、复制选中文件完整路径、选中目录开终端；超 `urlMaxEncodedChars` 显式弹窗确认，严禁静默丢字。
-  - **L2 Obsidian 桥接**：仅连 `127.0.0.1` + Bearer Token，支持收入 2A-META 收件箱（离线可直写本地 Vault）、面板内嵌查《不贰过》（未命中一键转 `udm=50`）、文件归档与驾驶舱命令。
-  - 预留 Wave 2 六大多模态扩展槽（离线 OCR、VLM 看图问答、吸框贴图、二维码识别、取色放大镜、多模态文件处理）。
+- **Win10 原生 `HKCU` 级联右键菜单（免管理员权限）**：一键写入 / 干净卸载 `HKCU\Software\Classes\{*,Directory,Directory\Background,DesktopBackground}\shell\OmniAssistant`。
+- **声明式 `actions.yaml` 与 L1/L2 动作执行器**：内置 Google AI (`udm=50`)、Google 纯网页 (`udm=14`)、Perplexity、ChatGPT、Claude、Grok、双引擎并发对比、窗口置顶 (`HWND_TOPMOST`)、洗净剪贴板纯文本、复制文件路径、选中目录开终端，以及 Obsidian 本机 Loopback 桥接（收件箱、查《不贰过》、归档文件、驾驶舱命令）。
+
+### 六大多模态招牌功能与未来扩展管线（Wave 2）
+1. **Win10 原生免费离线 OCR（`Windows.Media.Ocr`）＋ 一键联动**：
+   - 通过 `windows-rs` 调用系统内置 `Windows::Media::Ocr::OcrEngine`（自动优先用户语言 / `zh-Hans` / `en-US`，自动处理 4K 图像缩放与中文冗余空格清理，零外部模型下载）。
+   - 支持剪贴板图像、选中图片文件、屏幕框选区域，结果浮窗一键「复制文本」「Google AI (`udm=50`) 搜索」「查《不贰过》」「丢进 2A-META 收件箱」「转交 VLM 精修公式/表格」。
+2. **多模态 AI 看图问答 / 公式转 Markdown / 图片翻译（VLM 流式气泡）**：
+   - 原生 `reqwest` + `tokio` HTTP SSE 流式客户端，兼容 OpenAI Vision (`image_url` base64) 与 Google Gemini Multimodal (`inlineData` + `x-goog-api-key`)。
+   - **零重复配 Key 优先级**：优先从本地 Obsidian 兄弟插件 `GET /api/ai-config` 实时继承 `life-cockpit` AI 配置与 VLM 覆写模型；Obsidian 未运行时自动回退 `%LOCALAPPDATA%\OmniAssistant\settings.json` 独立 VLM 配置（无配置时弹出清晰一步引导）。
+   - 内置流式 Markdown / 代码块 / 表格 / LaTeX 公式渲染、4 项多模态快捷预设（「解释报错截图」「转为 Markdown 表格」「提取 LaTeX 公式」「中英翻译图片」）、多轮追问、一键复制与存入 2A-META 收件箱。
+3. **UIA 智能吸框截图 ＋ 屏幕置顶贴图（Pin on Screen）**：
+   - 跨多屏高 DPI 全屏冻结截图遮罩（Win32 GDI `BitBlt` + `Windows.Graphics.Capture` 能力探测），悬停自动基于 `IUIAutomation::ElementFromPoint` 与 Z 序窗口智能吸框（单击即截），按住拖动无缝切自由框选。
+   - 截完 6 键工具条直通：「贴图 Pin」「离线 OCR」「AI 看图」「识别二维码」「复制图片 (`CF_DIB`)」「归档到 Vault 并复制 `![[双链]]`」。
+   - **置顶贴图窗口**：无边框透明置顶浮窗，支持左键拖动、滚轮缩放、`Ctrl+滚轮` 调透明度、双击/Esc 关闭、右键菜单二次 OCR / VLM / 二维码 / 复制 / 归档 / 另存 PNG。
+4. **离线二维码秒识（`rqrr` 纯 Rust）**：
+   - 支持多码同框识别与深色反色二维码自动兜底；网页链接提供一键打开与复制。
+5. **游标屏幕取色器（Eyedropper）**：
+   - 全屏 11×11 局部像素放大镜实时显示像素网格与 HEX / RGB / HSL，`Tab` 切换复制格式，单击即复制并收起。
+6. **多模态文件快处理 ＋ 面向未来的 PDF / 音视频扩展槽**：
+   - 图片文件（`.png/.jpg/.webp/.bmp`）：非破坏性无损压缩 PNG、有损压缩 JPEG（可调质量）、纯 Rust 转 WebP、转 Data URI Base64 复制、一键归档 Vault 复制 `![[双链]]`。
+   - PDF / 音视频扩展路由（`.pdf`/`.mp3`/`.wav`/`.m4a`/`.mp4`）：内置 PDF 结构速览与一键送 VLM 总结；内置 WAV/MP4/MP3 容器速览与一键可配置的音视频转写扩展模板（对接本地 Whisper / OpenAI Whisper / Gemini 原生音视频）。
+
+## 发布流水线
+
+- 推送 `v*` tag（如 `git tag v0.1.0 && git push origin v0.1.0`）或在 GitHub Actions 手动运行 `Release Windows Installer & Portable`（`.github/workflows/release.yml`），自动在 `windows-latest` 执行全套测试、构建便携 `.exe` + NSIS 安装包 + `SHA256SUMS.txt` 并发布 GitHub Release。
 
 ## 本地开发与验证
 

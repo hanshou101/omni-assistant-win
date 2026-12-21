@@ -1,12 +1,23 @@
 use std::path::Path;
 
 use crate::core::gesture::{GestureConfig, TriggerActivation};
+use crate::core::ocr::OcrResultPayload;
 use crate::core::positioning::MonitorWorkArea;
-use crate::core::protocol::{ContextPayload, CursorPos, TriggerSource};
+use crate::core::protocol::{ContextPayload, CursorPos, ScreenRect, TriggerSource};
 use crate::core::registry_spec::ContextMenuStatus;
+use crate::core::snip::SnapCandidateRect;
 
 #[cfg(windows)]
 pub mod windows;
+
+#[derive(Debug, Clone)]
+pub struct VirtualDesktopFrame {
+    pub bounds: ScreenRect,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub wgc_supported: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct CapturedContext {
@@ -278,5 +289,101 @@ pub fn set_webview_memory_low(window: &tauri::WebviewWindow, low: bool) {
     #[cfg(not(windows))]
     {
         let _ = (window, low);
+    }
+}
+
+/// Run Win10/11 built-in offline OCR (`Windows.Media.Ocr`) on an RGBA8 image buffer.
+pub fn run_native_ocr_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    preferred_lang: Option<&str>,
+    source_label: &str,
+) -> Result<OcrResultPayload, String> {
+    #[cfg(windows)]
+    {
+        windows::ocr::run_winrt_ocr_rgba(width, height, rgba, preferred_lang, source_label)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (width, height, rgba, preferred_lang, source_label);
+        Err("Windows.Media.Ocr 原生离线识字仅在 Windows 10/11 平台可用".to_string())
+    }
+}
+
+/// Capture the multi-monitor virtual desktop frame via Win32 GDI `BitBlt` (`SRCCOPY | CAPTUREBLT`).
+pub fn capture_virtual_desktop() -> Result<VirtualDesktopFrame, String> {
+    #[cfg(windows)]
+    {
+        let cap = windows::screen_capture::capture_virtual_desktop()?;
+        Ok(VirtualDesktopFrame {
+            bounds: cap.bounds,
+            width: cap.width,
+            height: cap.height,
+            rgba: cap.rgba,
+            wgc_supported: cap.wgc_supported,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Err("多屏虚拟桌面截屏仅在 Windows 平台可用".to_string())
+    }
+}
+
+/// Collect UIA element rects (`IUIAutomation::ElementFromPoint` + foreground subtree)
+/// and visible top-level Z-order window rects prior to showing the full-screen snip overlay.
+pub fn collect_snip_snap_candidates(
+    foreground_hwnd: Option<isize>,
+    cursor: CursorPos,
+) -> (Vec<SnapCandidateRect>, Vec<SnapCandidateRect>) {
+    #[cfg(windows)]
+    {
+        let own_pid = std::process::id();
+        let uia_rects = windows::uia_probe::collect_uia_snap_rects(foreground_hwnd, cursor, 220);
+        let win_rects = windows::screen_capture::enumerate_visible_window_rects(own_pid);
+        (uia_rects, win_rects)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (foreground_hwnd, cursor);
+        (Vec::new(), Vec::new())
+    }
+}
+
+/// Direct `IUIAutomation::ElementFromPoint` probe at virtual screen coordinates `(x, y)`.
+pub fn probe_uia_rect_at(cursor: CursorPos) -> Option<ScreenRect> {
+    #[cfg(windows)]
+    {
+        windows::uia_probe::probe_element_rect(cursor)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cursor;
+        None
+    }
+}
+
+/// Read live RGBA8 bitmap from OS clipboard (`CF_DIBV5` / `CF_DIB`).
+pub fn read_clipboard_image_rgba() -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(windows)]
+    {
+        windows::clipboard::read_clipboard_image_rgba()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Write an RGBA8 image into the OS clipboard as a standard 32bpp `CF_DIB` bitmap.
+pub fn write_clipboard_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::clipboard::write_clipboard_dib_image(width, height, rgba)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (width, height, rgba);
+        Ok(())
     }
 }

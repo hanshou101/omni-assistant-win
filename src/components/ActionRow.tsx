@@ -1,3 +1,4 @@
+import { isMultimodalAction } from "../lib/funnel";
 import type { ActionItem } from "../types/protocol";
 
 interface ActionRowProps {
@@ -74,6 +75,52 @@ function ActionGlyph({ name }: { name: string }) {
           <circle cx="13" cy="9.2" r="1" fill="currentColor" />
         </svg>
       );
+    case "scan":
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <path d="M3 6.5V4.5A1.5 1.5 0 0 1 4.5 3h2M13.5 3h2A1.5 1.5 0 0 1 17 4.5v2M17 13.5v2a1.5 1.5 0 0 1-1.5 1.5h-2M6.5 17h-2A1.5 1.5 0 0 1 3 15.5v-2" />
+          <path d="M6 10h8M7.5 7.2h5M7.5 12.8h5" />
+        </svg>
+      );
+    case "eye":
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <path d="M2.5 10s3-5 7.5-5 7.5 5 7.5 5-3 5-7.5 5-7.5-5-7.5-5Z" />
+          <circle cx="10" cy="10" r="2.2" />
+        </svg>
+      );
+    case "scissors":
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <circle cx="6" cy="6" r="2.2" />
+          <circle cx="6" cy="14" r="2.2" />
+          <path d="M7.8 7.5 16.5 14M7.8 12.5 16.5 6" />
+        </svg>
+      );
+    case "qrcode":
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <rect x="3" y="3" width="5" height="5" rx="0.8" />
+          <rect x="12" y="3" width="5" height="5" rx="0.8" />
+          <rect x="3" y="12" width="5" height="5" rx="0.8" />
+          <path d="M12 12h2v2h-2zM15 15h2v2h-2zM15 12h2" />
+        </svg>
+      );
+    case "sliders":
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <path d="M3 6h14M3 10h14M3 14h14" />
+          <circle cx="7" cy="6" r="1.5" fill="currentColor" />
+          <circle cx="13" cy="10" r="1.5" fill="currentColor" />
+          <circle cx="9" cy="14" r="1.5" fill="currentColor" />
+        </svg>
+      );
+    case "waveform":
+      return (
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <path d="M3 10v0M6 7v6M9.5 4v12M13 6.5v7M16.5 9v2" strokeLinecap="round" />
+        </svg>
+      );
     default:
       return (
         <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
@@ -90,7 +137,8 @@ export function ActionRow({
   onSelect,
   onExecute,
 }: ActionRowProps) {
-  const isWave2 = Boolean(action.extensionSlot);
+  const isMultimodal = isMultimodalAction(action);
+  const isExtSlot = Boolean(action.extensionSlot);
 
   return (
     <button
@@ -98,7 +146,7 @@ export function ActionRow({
       role="option"
       aria-selected={selected}
       data-action-id={action.id}
-      className={`action-row ${selected ? "is-selected" : ""} ${isWave2 ? "is-wave2" : ""}`}
+      className={`action-row ${selected ? "is-selected" : ""}`}
       onMouseEnter={onSelect}
       onClick={onExecute}
     >
@@ -118,8 +166,10 @@ export function ActionRow({
       </span>
 
       <span className="action-badges">
-        {isWave2 ? (
-          <span className="layer-tag layer-w2">W2 槽位</span>
+        {isExtSlot ? (
+          <span className="layer-tag layer-w2">扩展管线</span>
+        ) : isMultimodal ? (
+          <span className="layer-tag layer-mm">多模态</span>
         ) : action.layer === "L2" ? (
           <span className="layer-tag layer-l2">Obsidian</span>
         ) : (

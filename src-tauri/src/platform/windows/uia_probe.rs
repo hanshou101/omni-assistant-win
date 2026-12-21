@@ -1,12 +1,16 @@
-use windows::Win32::Foundation::POINT;
+use std::collections::HashSet;
+use std::ffi::c_void;
+
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, TreeScope_Subtree, UIA_TextPatternId,
 };
 
 use crate::core::protocol::{CursorPos, ScreenRect};
+use crate::core::snip::{SnapCandidateKind, SnapCandidateRect};
 
 struct ComMtaGuard {
     should_uninit: bool,
@@ -66,7 +70,7 @@ pub fn try_get_selected_text() -> Option<String> {
 }
 
 /// Pre-probe bounding rectangle of the UI element under cursor via `IUIAutomation::ElementFromPoint`,
-/// feeding `ContextPayload.targetRect` for Wave 2 smart snip/pin.
+/// feeding `ContextPayload.targetRect` and live smart-snap hit-testing.
 pub fn probe_element_rect(cursor: CursorPos) -> Option<ScreenRect> {
     let _com = ComMtaGuard::init();
     unsafe {
@@ -91,4 +95,89 @@ pub fn probe_element_rect(cursor: CursorPos) -> Option<ScreenRect> {
             None
         }
     }
+}
+
+/// Collect UIA control/image/panel bounding rectangles for instant zero-lag smart-snap
+/// right BEFORE showing the full-screen snip overlay (avoids overlay self-occlusion!).
+/// Combines `IUIAutomation::ElementFromPoint(cursor)` + bounded foreground window UIA subtree.
+pub fn collect_uia_snap_rects(
+    foreground_hwnd: Option<isize>,
+    cursor: CursorPos,
+    max_elements: usize,
+) -> Vec<SnapCandidateRect> {
+    let _com = ComMtaGuard::init();
+    let mut results = Vec::new();
+    let mut seen: HashSet<(i32, i32, i32, i32)> = HashSet::new();
+
+    let mut push_rect = |r: ScreenRect, label: Option<String>| {
+        if r.width < 8 || r.height < 8 || r.width > 16_384 || r.height > 16_384 {
+            return;
+        }
+        if seen.insert((r.x, r.y, r.width, r.height)) {
+            results.push(SnapCandidateRect {
+                rect: r,
+                kind: SnapCandidateKind::UiaElement,
+                label,
+            });
+        }
+    };
+
+    unsafe {
+        let Ok(uia): Result<IUIAutomation, _> = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
+        else {
+            return results;
+        };
+
+        // 1) Element directly under cursor
+        if let Ok(elem) = uia.ElementFromPoint(POINT {
+            x: cursor.x,
+            y: cursor.y,
+        }) {
+            if let Ok(br) = elem.CurrentBoundingRectangle() {
+                push_rect(
+                    ScreenRect {
+                        x: br.left,
+                        y: br.top,
+                        width: br.right - br.left,
+                        height: br.bottom - br.top,
+                    },
+                    Some("游标元素".into()),
+                );
+            }
+        }
+
+        // 2) Bounded UIA subtree of the foreground window
+        let Some(hwnd_raw) = foreground_hwnd else {
+            return results;
+        };
+        let Ok(root) = uia.ElementFromHandle(HWND(hwnd_raw as *mut c_void)) else {
+            return results;
+        };
+        let Ok(cond) = uia.CreateTrueCondition() else {
+            return results;
+        };
+        let Ok(array) = root.FindAll(TreeScope_Subtree, &cond) else {
+            return results;
+        };
+        let total = array.Length().unwrap_or(0).max(0) as usize;
+        let cap = total.min(max_elements.max(1));
+
+        for i in 0..cap {
+            if let Ok(elem) = array.GetElement(i as i32) {
+                if let Ok(br) = elem.CurrentBoundingRectangle() {
+                    push_rect(
+                        ScreenRect {
+                            x: br.left,
+                            y: br.top,
+                            width: br.right - br.left,
+                            height: br.bottom - br.top,
+                        },
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    results
 }

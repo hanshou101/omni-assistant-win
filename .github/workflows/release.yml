@@ -1,0 +1,177 @@
+name: Release Windows Installer & Portable
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (e.g. v0.1.0; empty uses v<package.json version>)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark GitHub Release as pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-release-windows:
+    name: Build & Publish Windows Release (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend typecheck, unit tests, and production build
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Rust format, clippy (-D warnings), and unit/property tests
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+
+      - name: Build Tauri Windows portable executable & NSIS installer
+        run: npx tauri build --bundles nsis
+
+      - name: Package versioned release artifacts and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $version = $pkg.version
+
+          $tag = ""
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } elseif (-not [string]::IsNullOrWhiteSpace("${{ inputs.release_tag }}")) {
+            $tag = "${{ inputs.release_tag }}"
+          } else {
+            $tag = "v$version"
+          }
+
+          $outDir = "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $portableSrc = "src-tauri/target/release/omni-assistant.exe"
+          if (-not (Test-Path $portableSrc)) {
+            throw "Expected portable executable not found at $portableSrc"
+          }
+          $portableName = "OmniAssistant-$version-x64-portable.exe"
+          Copy-Item $portableSrc "$outDir/$portableName"
+
+          $nsisFiles = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
+          if (-not $nsisFiles) {
+            throw "Expected NSIS installer .exe not found under src-tauri/target/release/bundle/nsis"
+          }
+          foreach ($f in $nsisFiles) {
+            Copy-Item $f.FullName "$outDir/$($f.Name)"
+          }
+
+          $checksumLines = @()
+          Get-ChildItem -Path $outDir -Filter "*.exe" | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $($_.Name)"
+          }
+          Set-Content -Path "$outDir/SHA256SUMS.txt" -Value $checksumLines -Encoding utf8
+
+          Write-Host "Release tag: $tag (package version: $version)"
+          Get-Content "$outDir/SHA256SUMS.txt"
+
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ARTIFACT_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload Windows release build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: omni-assistant-win-${{ env.RELEASE_TAG }}-windows-x64
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Generate GitHub Release notes
+        shell: pwsh
+        run: |
+          $checksums = Get-Content -Raw "release-artifacts/SHA256SUMS.txt"
+          $notes = @"
+          ## 万能助手 (OmniAssistant) ${{ env.RELEASE_TAG }} — Windows 10/11 原生引擎
+
+          基于 **Rust + Tauri v2 + React/TypeScript** 构建的 Windows 原生常驻超级面板与六大多模态效率引擎。
+
+          ### 本次发布包含的交付物
+          - **免安装便携版**：`OmniAssistant-${{ env.ARTIFACT_VERSION }}-x64-portable.exe`（双击即用，配置落盘在 `%LOCALAPPDATA%\OmniAssistant\`）
+          - **NSIS 安装程序**：`OmniAssistant_${{ env.ARTIFACT_VERSION }}_x64-setup.exe`（带开始菜单快捷方式与卸载器）
+          - **完整性校验**：`SHA256SUMS.txt`
+
+          ### 核心能力一览
+          1. **超级面板与原生触发**：长按右键 / 鼠标中键 / `Alt+Q` 剪贴板 3 秒自动带入 / Win10 免管理员 `HKCU` 级联右键菜单 / 终端 `SIGINT` 防护 / WebView2 隐藏 60 秒低内存保活。
+          2. **Win10 原生离线 OCR (`Windows.Media.Ocr`)**：零下载离线秒识（支持剪贴板/图片/框选），一键复制、Google AI (`udm=50`) 搜索、查《不贰过》、收入 2A-META 收件箱、转交 VLM 精修公式与表格。
+          3. **多模态 VLM 流式气泡**：兼容 OpenAI Vision 与 Gemini Multimodal，优先从 Obsidian 兄弟插件 `GET /api/ai-config` 实时继承 AI 配置（零重复配 Key），离线回退本机 `settings.json`，内置 4 项预设指令与多轮追问。
+          4. **UIA 智能吸框截图 + 屏幕置顶贴图 (Pin)**：`IUIAutomation::ElementFromPoint` 智能吸框 + 拖动自由框选，支持置顶贴图（拖动、滚轮缩放、`Ctrl+滚轮` 调透明度、双击关闭、右键二次 OCR/VLM/存盘）。
+          5. **离线二维码秒识 (`rqrr`)**：纯 Rust 多码与深色反色二维码离线识别，网页链接一键打开。
+          6. **游标屏幕取色器 (Eyedropper)**：11×11 局部像素放大镜，实时 HEX / RGB / HSL，单击复制。
+          7. **多模态文件快处理与未来模态扩展槽**：图片无损/有损压缩、转 WebP、转 Base64 Data URI、归档 Vault 并复制 `![[双链]]`；支持 `.pdf` 速览送 VLM 与 `.mp3/.wav/.m4a/.mp4` 音视频转写扩展模板。
+
+          ### SHA256 校验值
+          ```text
+          $checksums
+          ```
+
+          > **Windows Defender 提示**：本版本为未商业签名的开源自编译二进制，个人自用如遇 SmartScreen / Defender 拦截，可在「Windows 安全中心 → 病毒和威胁防护 → 排除项」将程序所在目录加入白名单。
+          "@
+          Set-Content -Path "release-notes.md" -Value $notes -Encoding utf8
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $assets = Get-ChildItem -Path "release-artifacts" -File | ForEach-Object { $_.FullName }
+          $prereleaseFlag = @()
+          if ("${{ inputs.prerelease }}" -eq "true") {
+            $prereleaseFlag = @("--prerelease")
+          }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; updating notes and uploading assets with --clobber..."
+            gh release edit $tag --title "OmniAssistant $tag" --notes-file release-notes.md
+            gh release upload $tag @assets --clobber
+          } else {
+            Write-Host "Creating new GitHub Release $tag..."
+            gh release create $tag @assets `
+              --title "OmniAssistant $tag" `
+              --notes-file release-notes.md `
+              --target "${{ github.sha }}" `
+              @prereleaseFlag
+          }

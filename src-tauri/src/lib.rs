@@ -2,36 +2,70 @@ pub mod core;
 pub mod platform;
 pub mod services;
 
+use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
-use serde::Serialize;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tokio::sync::watch;
 
 use crate::core::actions::ActionsConfig;
 use crate::core::bridge_models::BridgeStatusSummary;
 use crate::core::cli::CliCommand;
+use crate::core::color::PixelMagnifierPatch;
+use crate::core::file_processor::{
+    inspect_multimodal_file, inspect_pdf_file, mime_from_extension, process_image_file,
+    ImageProcessOp, ImageProcessResult, MultimodalFileInspect,
+};
 use crate::core::gesture::GestureConfig;
+use crate::core::ocr::OcrResultPayload;
 use crate::core::paths::{actions_yaml_path, resolve_home_dir, settings_json_path};
 use crate::core::positioning::compute_panel_position;
-use crate::core::protocol::{ContextPayload, CursorPos, FileEntry, TriggerSource};
+use crate::core::protocol::{
+    ContextPayload, CursorPos, FileEntry, ImageContext, ImageSource, ScreenRect, TriggerSource,
+};
+use crate::core::qr::{decode_qr_from_rgba, QrScanResult};
 use crate::core::registry_spec::ContextMenuStatus;
-use crate::core::settings::{load_or_create_settings, save_settings, LocalSettings};
+use crate::core::settings::{
+    load_or_create_settings, save_settings, LocalSettings, MediaTranscribeConfig,
+    SafeLocalSettingsView, StandaloneVlmConfig,
+};
+use crate::core::snip::SnipMode;
+use crate::core::vlm::{
+    builtin_vlm_presets, resolve_vlm_config, status_from_resolved, VlmChatTurn, VlmConfigStatus,
+    VlmMediaAttachment, VlmStreamEvent,
+};
 use crate::platform::{ClipboardMonitorHandle, MouseHookHandle};
 use crate::services::bridge_client::BridgeClient;
 use crate::services::config_watcher::{
     ensure_default_actions_yaml, load_actions_from_disk, spawn_actions_watcher,
     ActionsWatcherHandle,
 };
-use crate::services::executor::{execute_action, ActionExecutionResult, ExecuteActionRequest};
+use crate::services::executor::{
+    execute_action, load_image_from_path, resolve_image_from_context_or_clipboard,
+    ActionExecutionResult, ExecuteActionRequest,
+};
 use crate::services::memory_keeper::WebViewMemoryKeeper;
+use crate::services::snip_session::{PinImagePayload, SnipSessionSnapshot, SnipSessionStore};
+use crate::services::vlm_client::VlmClient;
 
 pub const SUPER_PANEL_LABEL: &str = "super-panel";
-const PANEL_LOGICAL_WIDTH: i32 = 560;
-const PANEL_LOGICAL_HEIGHT: i32 = 480;
+pub const SNIP_OVERLAY_LABEL: &str = "snip-overlay";
+pub const EYEDROPPER_OVERLAY_LABEL: &str = "eyedropper-overlay";
+
+const PANEL_LOGICAL_WIDTH: i32 = 620;
+const PANEL_LOGICAL_HEIGHT: i32 = 540;
 const PANEL_CURSOR_OFFSET: (i32, i32) = (12, 12);
 
 pub const EVENT_CONTEXT_UPDATED: &str = "omni://context-updated";
@@ -39,6 +73,8 @@ pub const EVENT_ACTIONS_UPDATED: &str = "omni://actions-updated";
 pub const EVENT_ACTIONS_ERROR: &str = "omni://actions-error";
 pub const EVENT_BRIDGE_UPDATED: &str = "omni://bridge-updated";
 pub const EVENT_ACTION_TOAST: &str = "omni://action-toast";
+pub const EVENT_VLM_STREAM_CHUNK: &str = "omni://vlm-stream-chunk";
+pub const EVENT_MULTIMODAL_RESULT: &str = "omni://multimodal-result";
 
 pub struct AppState {
     pub home_dir: PathBuf,
@@ -50,6 +86,9 @@ pub struct AppState {
     pub foreground_hwnd: Mutex<Option<isize>>,
     pub bridge_status: RwLock<BridgeStatusSummary>,
     pub bridge_client: BridgeClient,
+    pub vlm_client: VlmClient,
+    pub vlm_cancellers: Mutex<HashMap<String, watch::Sender<bool>>>,
+    pub snip_store: SnipSessionStore,
     pub memory_keeper: WebViewMemoryKeeper,
     pub mouse_hook: Mutex<Option<MouseHookHandle>>,
     pub clipboard_monitor: ClipboardMonitorHandle,
@@ -63,7 +102,7 @@ pub struct BootstrapState {
     pub actions_config: ActionsConfig,
     pub bridge_status: BridgeStatusSummary,
     pub context_menu_status: ContextMenuStatus,
-    pub settings: LocalSettings,
+    pub settings: SafeLocalSettingsView,
     pub home_dir: String,
     pub actions_path: String,
 }
@@ -73,6 +112,58 @@ pub struct BootstrapState {
 struct ToastPayload {
     ok: bool,
     message: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSafeSettingsRequest {
+    theme: String,
+    #[serde(default)]
+    vault_path: Option<String>,
+    webview_low_memory_delay_secs: u64,
+    #[serde(default)]
+    extra_terminal_blacklist: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartVlmStreamRequest {
+    request_id: String,
+    prompt: String,
+    #[serde(default)]
+    history: Vec<VlmChatTurn>,
+    #[serde(default)]
+    image_data_url: Option<String>,
+    #[serde(default)]
+    image_temp_path: Option<String>,
+    #[serde(default)]
+    media_mime: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FinishSnipRequest {
+    region: ScreenRect,
+    /// `"pin" | "ocr" | "vlm" | "qr" | "copy" | "archive"`
+    action: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FinishSnipResponse {
+    ok: bool,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessImageRequest {
+    path: String,
+    op: ImageProcessOp,
+    #[serde(default)]
+    quality: Option<u8>,
 }
 
 fn gesture_config_from_actions(cfg: &ActionsConfig) -> GestureConfig {
@@ -99,7 +190,6 @@ fn show_super_panel_with_context(
     }
 
     if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
-        // Restore WebView2 memory target level to NORMAL right before waking up
         let win_for_mem = window.clone();
         state.memory_keeper.notify_will_show(move || {
             platform::set_webview_memory_low(&win_for_mem, false);
@@ -114,13 +204,57 @@ fn show_super_panel_with_context(
             PANEL_CURSOR_OFFSET,
         );
         let _ = window.set_size(PhysicalSize::new(
-            placement.width.max(320) as u32,
-            placement.height.max(240) as u32,
+            placement.width.max(360) as u32,
+            placement.height.max(280) as u32,
         ));
         let _ = window.set_position(PhysicalPosition::new(placement.x, placement.y));
         let _ = window.emit(EVENT_CONTEXT_UPDATED, &context);
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+fn show_super_panel_with_multimodal_result(
+    app: &AppHandle,
+    context: Option<ContextPayload>,
+    result: &ActionExecutionResult,
+) {
+    let state = app.state::<Arc<AppState>>();
+    let cursor = context
+        .as_ref()
+        .map(|c| c.cursor)
+        .unwrap_or_else(platform::get_cursor_pos);
+
+    if let Some(ctx) = context {
+        if let Ok(mut guard) = state.current_context.write() {
+            *guard = ctx.clone();
+        }
+        if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
+            let _ = window.emit(EVENT_CONTEXT_UPDATED, &ctx);
+        }
+    }
+
+    if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
+        let win_for_mem = window.clone();
+        state.memory_keeper.notify_will_show(move || {
+            platform::set_webview_memory_low(&win_for_mem, false);
+        });
+        let monitors = platform::enumerate_monitor_work_areas();
+        let placement = compute_panel_position(
+            cursor,
+            PANEL_LOGICAL_WIDTH,
+            PANEL_LOGICAL_HEIGHT,
+            &monitors,
+            PANEL_CURSOR_OFFSET,
+        );
+        let _ = window.set_size(PhysicalSize::new(
+            placement.width.max(360) as u32,
+            placement.height.max(280) as u32,
+        ));
+        let _ = window.set_position(PhysicalPosition::new(placement.x, placement.y));
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit(EVENT_MULTIMODAL_RESULT, result);
     }
 }
 
@@ -140,6 +274,87 @@ fn hide_super_panel(app: &AppHandle, restore_focus: bool) {
             }
         }
     }
+}
+
+fn close_window_if_open(app: &AppHandle, label: &str) {
+    if let Some(win) = app.get_webview_window(label) {
+        let _ = win.close();
+    }
+}
+
+fn parse_snip_mode(raw: Option<&str>) -> SnipMode {
+    match raw.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("ocr") => SnipMode::Ocr,
+        Some("vlm") => SnipMode::Vlm,
+        Some("qr") => SnipMode::Qr,
+        Some("pin") => SnipMode::Pin,
+        _ => SnipMode::Toolbar,
+    }
+}
+
+fn launch_fullscreen_overlay(
+    app: &AppHandle,
+    label: &str,
+    view_name: &str,
+    title: &str,
+    bounds: ScreenRect,
+) -> Result<(), String> {
+    close_window_if_open(app, label);
+    let init_script = format!(
+        "window.__OMNI_VIEW__ = {};",
+        serde_json::to_string(view_name).unwrap_or_else(|_| "\"super-panel\"".to_string())
+    );
+    let window =
+        WebviewWindowBuilder::new(app, label, WebviewUrl::App(PathBuf::from("index.html")))
+            .title(title)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .visible(false)
+            .initialization_script(&init_script)
+            .build()
+            .map_err(|e| format!("创建遮罩窗口失败 ({label}): {e}"))?;
+
+    let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+    let _ = window.set_size(PhysicalSize::new(
+        bounds.width.max(320) as u32,
+        bounds.height.max(240) as u32,
+    ));
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+fn spawn_pin_window(
+    app: &AppHandle,
+    pin: &PinImagePayload,
+    origin: ScreenRect,
+) -> Result<(), String> {
+    let init_script = format!(
+        "window.__OMNI_VIEW__ = \"pin\"; window.__OMNI_PIN_ID__ = {};",
+        serde_json::to_string(&pin.id).unwrap_or_else(|_| "\"\"".to_string())
+    );
+    let window =
+        WebviewWindowBuilder::new(app, &pin.id, WebviewUrl::App(PathBuf::from("index.html")))
+            .title(format!("贴图 · {}", pin.id))
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(true)
+            .shadow(true)
+            .visible(false)
+            .initialization_script(&init_script)
+            .build()
+            .map_err(|e| format!("创建贴图窗口失败: {e}"))?;
+
+    let _ = window.set_position(PhysicalPosition::new(origin.x, origin.y));
+    let _ = window.set_size(PhysicalSize::new(pin.width.max(48), pin.height.max(48)));
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
 }
 
 fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
@@ -178,12 +393,11 @@ fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
                 .read()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| crate::core::actions::default_actions_config());
-            let vault_path = state_arc
+            let local_settings = state_arc
                 .settings
                 .read()
-                .ok()
-                .and_then(|s| s.vault_path.clone())
-                .map(PathBuf::from);
+                .map(|s| s.clone())
+                .unwrap_or_default();
             let res = execute_action(
                 &cfg,
                 &payload,
@@ -194,7 +408,7 @@ fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
                     copy_and_open_base_url: false,
                 },
                 &state_arc.bridge_client,
-                vault_path.as_ref(),
+                &local_settings,
                 None,
             )
             .await;
@@ -206,8 +420,8 @@ fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
                 ActionExecutionResult::OpenedUrls { message, .. } => {
                     let _ = app_clone.emit(EVENT_ACTION_TOAST, ToastPayload { ok: true, message });
                 }
-                _ => {
-                    show_super_panel_with_context(&app_clone, payload, None);
+                other => {
+                    show_super_panel_with_multimodal_result(&app_clone, Some(payload), &other);
                 }
             }
         });
@@ -242,7 +456,7 @@ async fn get_bootstrap_state(
         .settings
         .read()
         .map_err(|_| "settings lock poisoned".to_string())?
-        .clone();
+        .to_safe_view();
 
     Ok(BootstrapState {
         context,
@@ -270,12 +484,11 @@ async fn execute_panel_action(
         .read()
         .map_err(|_| "context lock poisoned".to_string())?
         .clone();
-    let vault_path = state
+    let local_settings = state
         .settings
         .read()
-        .ok()
-        .and_then(|s| s.vault_path.clone())
-        .map(PathBuf::from);
+        .map_err(|_| "settings lock poisoned".to_string())?
+        .clone();
     let fg_hwnd = state.foreground_hwnd.lock().ok().and_then(|g| *g);
 
     Ok(execute_action(
@@ -283,7 +496,7 @@ async fn execute_panel_action(
         &context,
         &request,
         &state.bridge_client,
-        vault_path.as_ref(),
+        &local_settings,
         fg_hwnd,
     )
     .await)
@@ -336,17 +549,23 @@ fn get_context_menu_status() -> ContextMenuStatus {
 
 #[tauri::command]
 fn update_local_settings(
-    settings: LocalSettings,
+    settings: UpdateSafeSettingsRequest,
     state: tauri::State<'_, Arc<AppState>>,
-) -> Result<LocalSettings, String> {
-    save_settings(&state.settings_path, &settings)?;
+) -> Result<SafeLocalSettingsView, String> {
+    let mut current = state
+        .settings
+        .write()
+        .map_err(|_| "settings lock poisoned".to_string())?;
+    current.theme = settings.theme;
+    current.vault_path = settings.vault_path;
+    current.webview_low_memory_delay_secs = settings.webview_low_memory_delay_secs;
+    current.extra_terminal_blacklist = settings.extra_terminal_blacklist;
+
+    save_settings(&state.settings_path, &current)?;
     state
         .memory_keeper
-        .set_idle_delay_secs(settings.webview_low_memory_delay_secs);
-    if let Ok(mut guard) = state.settings.write() {
-        *guard = settings.clone();
-    }
-    Ok(settings)
+        .set_idle_delay_secs(current.webview_low_memory_delay_secs);
+    Ok(current.to_safe_view())
 }
 
 #[tauri::command]
@@ -354,8 +573,743 @@ fn copy_to_clipboard(text: String) -> Result<(), String> {
     platform::write_clipboard_text(&text)
 }
 
+// ---------- Wave 2 Multimodal Commands ----------
+
+#[tauri::command]
+async fn run_ocr_on_context(
+    preferred_lang: Option<String>,
+    image_path: Option<String>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<OcrResultPayload, String> {
+    let input = if let Some(path_str) = image_path.filter(|s| !s.trim().is_empty()) {
+        load_image_from_path(Path::new(&path_str))?
+    } else {
+        let context = state
+            .current_context
+            .read()
+            .map_err(|_| "context lock poisoned".to_string())?
+            .clone();
+        resolve_image_from_context_or_clipboard(&context)?
+            .ok_or_else(|| "当前没有可识别的图片（剪贴板/选中文件/截图为空）".to_string())?
+    };
+
+    let mut payload = platform::run_native_ocr_rgba(
+        input.width,
+        input.height,
+        &input.rgba,
+        preferred_lang.as_deref(),
+        &input.source_label,
+    )?;
+    payload.image_data_url = Some(input.data_url);
+    payload.image_temp_path = input.temp_path;
+    Ok(payload)
+}
+
+#[tauri::command]
+async fn get_vlm_config_status(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VlmConfigStatus, String> {
+    let bridge_ai = state.bridge_client.fetch_ai_config().await.ok();
+    let local_vlm = state
+        .settings
+        .read()
+        .map_err(|_| "settings lock poisoned".to_string())?
+        .vlm
+        .clone();
+    Ok(
+        match resolve_vlm_config(bridge_ai.as_ref(), local_vlm.as_ref()) {
+            Ok(cfg) => status_from_resolved(&cfg),
+            Err(status) => status,
+        },
+    )
+}
+
+#[tauri::command]
+async fn save_standalone_vlm_config(
+    config: StandaloneVlmConfig,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VlmConfigStatus, String> {
+    if config.base_url.trim().is_empty()
+        || config.model.trim().is_empty()
+        || config.api_key.trim().is_empty()
+    {
+        return Err("Base URL、模型名称与 API Key 均为必填项".to_string());
+    }
+    {
+        let mut guard = state
+            .settings
+            .write()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        guard.vlm = Some(config.clone());
+        save_settings(&state.settings_path, &guard)?;
+    }
+
+    let bridge_ai = state.bridge_client.fetch_ai_config().await.ok();
+    Ok(
+        match resolve_vlm_config(bridge_ai.as_ref(), Some(&config)) {
+            Ok(resolved) => status_from_resolved(&resolved),
+            Err(status) => status,
+        },
+    )
+}
+
+fn load_vlm_attachment(req: &StartVlmStreamRequest) -> Result<Option<VlmMediaAttachment>, String> {
+    if let Some(ref data_url) = req.image_data_url {
+        if let Some((meta, b64)) = data_url.split_once(',') {
+            let mime = meta
+                .strip_prefix("data:")
+                .and_then(|s| s.strip_suffix(";base64"))
+                .unwrap_or("image/png")
+                .to_string();
+            return Ok(Some(VlmMediaAttachment {
+                mime,
+                base64: b64.to_string(),
+            }));
+        }
+    }
+
+    if let Some(ref path_str) = req.image_temp_path {
+        let p = Path::new(path_str);
+        if p.exists() {
+            let bytes = fs::read(p).map_err(|e| format!("读取附件文件失败: {e}"))?;
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("png");
+            let mime = req
+                .media_mime
+                .clone()
+                .unwrap_or_else(|| mime_from_extension(ext).to_string());
+            return Ok(Some(VlmMediaAttachment {
+                mime,
+                base64: BASE64_STANDARD.encode(&bytes),
+            }));
+        }
+    }
+
+    Ok(None)
+}
+
+#[tauri::command]
+async fn start_vlm_stream(
+    app: AppHandle,
+    request: StartVlmStreamRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<VlmConfigStatus, String> {
+    let bridge_ai = state.bridge_client.fetch_ai_config().await.ok();
+    let local_vlm = state
+        .settings
+        .read()
+        .map_err(|_| "settings lock poisoned".to_string())?
+        .vlm
+        .clone();
+
+    let resolved = resolve_vlm_config(bridge_ai.as_ref(), local_vlm.as_ref())
+        .map_err(|unconfigured| unconfigured.message)?;
+    let status = status_from_resolved(&resolved);
+    let attachment = load_vlm_attachment(&request)?;
+
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    if let Ok(mut map) = state.vlm_cancellers.lock() {
+        map.insert(request.request_id.clone(), cancel_tx);
+    }
+
+    let app_clone = app.clone();
+    let state_arc = Arc::clone(&state);
+    let request_id = request.request_id.clone();
+    let prompt = request.prompt.clone();
+    let history = request.history.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let model_name = resolved.model.clone();
+        let source = resolved.source;
+        let req_id_for_cb = request_id.clone();
+        let app_for_cb = app_clone.clone();
+        let model_for_cb = model_name.clone();
+
+        let res = state_arc
+            .vlm_client
+            .stream_completion(
+                &resolved,
+                &history,
+                &prompt,
+                attachment.as_ref(),
+                cancel_rx,
+                move |delta| {
+                    let _ = app_for_cb.emit(
+                        EVENT_VLM_STREAM_CHUNK,
+                        VlmStreamEvent {
+                            request_id: req_id_for_cb.clone(),
+                            delta,
+                            done: false,
+                            error: None,
+                            model: Some(model_for_cb.clone()),
+                            source: Some(source),
+                        },
+                    );
+                },
+            )
+            .await;
+
+        if let Ok(mut map) = state_arc.vlm_cancellers.lock() {
+            map.remove(&request_id);
+        }
+
+        let terminal_event = match res {
+            Ok(_) => VlmStreamEvent {
+                request_id,
+                delta: String::new(),
+                done: true,
+                error: None,
+                model: Some(model_name),
+                source: Some(source),
+            },
+            Err(err) => VlmStreamEvent {
+                request_id,
+                delta: String::new(),
+                done: true,
+                error: Some(err),
+                model: Some(model_name),
+                source: Some(source),
+            },
+        };
+        let _ = app_clone.emit(EVENT_VLM_STREAM_CHUNK, terminal_event);
+    });
+
+    Ok(status)
+}
+
+#[tauri::command]
+fn cancel_vlm_stream(request_id: String, state: tauri::State<'_, Arc<AppState>>) {
+    if let Ok(mut map) = state.vlm_cancellers.lock() {
+        if let Some(tx) = map.remove(&request_id) {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+#[tauri::command]
+async fn start_snip_session(
+    app: AppHandle,
+    mode: Option<String>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<SnipSessionSnapshot, String> {
+    let snip_mode = parse_snip_mode(mode.as_deref());
+    let fg_hwnd = state.foreground_hwnd.lock().ok().and_then(|g| *g);
+    let cursor = platform::get_cursor_pos();
+
+    // Hide super panel so it never occludes the captured screen
+    hide_super_panel(&app, false);
+    tokio::time::sleep(Duration::from_millis(90)).await;
+
+    let (uia_rects, window_rects) = platform::collect_snip_snap_candidates(fg_hwnd, cursor);
+    let frame = platform::capture_virtual_desktop()?;
+    let bounds = frame.bounds;
+    let snapshot =
+        state
+            .snip_store
+            .set_active_session(frame, snip_mode, uia_rects, window_rects)?;
+
+    launch_fullscreen_overlay(
+        &app,
+        SNIP_OVERLAY_LABEL,
+        "snip-overlay",
+        "智能吸框截图",
+        bounds,
+    )?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn get_snip_session_snapshot(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<SnipSessionSnapshot, String> {
+    state.snip_store.get_active_snapshot()
+}
+
+#[tauri::command]
+fn probe_uia_rect_at(x: i32, y: i32) -> Option<ScreenRect> {
+    platform::probe_uia_rect_at(CursorPos { x, y })
+}
+
+#[tauri::command]
+async fn finish_snip_region(
+    app: AppHandle,
+    request: FinishSnipRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<FinishSnipResponse, String> {
+    let cropped = state.snip_store.crop_from_active_session(request.region)?;
+    close_window_if_open(&app, SNIP_OVERLAY_LABEL);
+    state.snip_store.clear_active_session();
+
+    let cursor = CursorPos {
+        x: request.region.x + request.region.width / 2,
+        y: request.region.y + request.region.height / 2,
+    };
+    let img_ctx = ContextPayload::from_image(
+        TriggerSource::Cli,
+        cursor,
+        ImageContext {
+            mime: "image/png".into(),
+            base64: None,
+            temp_path: Some(cropped.temp_path.to_string_lossy().into_owned()),
+            width: cropped.width,
+            height: cropped.height,
+            source: ImageSource::RegionCapture,
+        },
+    );
+
+    match request.action.as_str() {
+        "pin" => {
+            let pin = state.snip_store.register_pin(cropped)?;
+            spawn_pin_window(&app, &pin, request.region)?;
+            Ok(FinishSnipResponse {
+                ok: true,
+                message: format!("已置顶贴图 ({}×{})", pin.width, pin.height),
+                pin_id: Some(pin.id),
+            })
+        }
+        "copy" => {
+            platform::write_clipboard_rgba(cropped.width, cropped.height, &cropped.rgba)?;
+            let msg = format!("已复制截图 ({}×{}) 到剪贴板", cropped.width, cropped.height);
+            let _ = app.emit(
+                EVENT_ACTION_TOAST,
+                ToastPayload {
+                    ok: true,
+                    message: msg.clone(),
+                },
+            );
+            Ok(FinishSnipResponse {
+                ok: true,
+                message: msg,
+                pin_id: None,
+            })
+        }
+        "archive" => {
+            let temp_str = cropped.temp_path.to_string_lossy().into_owned();
+            match state.bridge_client.archive_file(&temp_str, None).await {
+                Ok(resp) if resp.ok => {
+                    if let Some(ref link) = resp.wiki_link {
+                        let _ = platform::write_clipboard_text(link);
+                    }
+                    let msg = format!(
+                        "已归档截图到 Vault 并复制 {}",
+                        resp.wiki_link.as_deref().unwrap_or("双链")
+                    );
+                    let _ = app.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: msg.clone(),
+                        },
+                    );
+                    Ok(FinishSnipResponse {
+                        ok: true,
+                        message: msg,
+                        pin_id: None,
+                    })
+                }
+                Ok(resp) => Err(resp.message.unwrap_or_else(|| "归档截图失败".into())),
+                Err(e) => Err(e),
+            }
+        }
+        "ocr" => {
+            let mut ocr = platform::run_native_ocr_rgba(
+                cropped.width,
+                cropped.height,
+                &cropped.rgba,
+                None,
+                "屏幕框选截图",
+            )?;
+            ocr.image_data_url = Some(cropped.data_url);
+            ocr.image_temp_path = Some(cropped.temp_path.to_string_lossy().into_owned());
+            let result = ActionExecutionResult::OcrResult { result: ocr };
+            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            Ok(FinishSnipResponse {
+                ok: true,
+                message: "已完成截图离线 OCR 识别".into(),
+                pin_id: None,
+            })
+        }
+        "qr" => {
+            let qr =
+                decode_qr_from_rgba(cropped.width, cropped.height, &cropped.rgba, "屏幕框选截图")?;
+            let result = ActionExecutionResult::QrResult { result: qr };
+            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            Ok(FinishSnipResponse {
+                ok: true,
+                message: "已完成截图二维码扫描".into(),
+                pin_id: None,
+            })
+        }
+        "vlm" => {
+            let bridge_ai = state.bridge_client.fetch_ai_config().await.ok();
+            let local_vlm = state.settings.read().ok().and_then(|s| s.vlm.clone());
+            let config_status = match resolve_vlm_config(bridge_ai.as_ref(), local_vlm.as_ref()) {
+                Ok(cfg) => status_from_resolved(&cfg),
+                Err(st) => st,
+            };
+            let result = ActionExecutionResult::OpenVlmBubble {
+                config_status,
+                presets: builtin_vlm_presets(),
+                initial_prompt: None,
+                image_data_url: Some(cropped.data_url),
+                image_temp_path: Some(cropped.temp_path.to_string_lossy().into_owned()),
+                media_mime: Some("image/png".into()),
+                media_label: Some(format!("截图区域 {}×{}", cropped.width, cropped.height)),
+                pdf_info: None,
+            };
+            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            Ok(FinishSnipResponse {
+                ok: true,
+                message: "已将截图送入 AI 看图气泡".into(),
+                pin_id: None,
+            })
+        }
+        other => Err(format!("不支持的截图后续动作: {other}")),
+    }
+}
+
+#[tauri::command]
+fn cancel_snip_session(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    close_window_if_open(&app, SNIP_OVERLAY_LABEL);
+    state.snip_store.clear_active_session();
+}
+
+#[tauri::command]
+async fn start_eyedropper_session(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<SnipSessionSnapshot, String> {
+    hide_super_panel(&app, false);
+    tokio::time::sleep(Duration::from_millis(90)).await;
+
+    let frame = platform::capture_virtual_desktop()?;
+    let bounds = frame.bounds;
+    let snapshot =
+        state
+            .snip_store
+            .set_active_session(frame, SnipMode::Toolbar, Vec::new(), Vec::new())?;
+
+    launch_fullscreen_overlay(
+        &app,
+        EYEDROPPER_OVERLAY_LABEL,
+        "eyedropper",
+        "屏幕取色器",
+        bounds,
+    )?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn sample_eyedropper_patch(
+    x: i32,
+    y: i32,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PixelMagnifierPatch, String> {
+    state.snip_store.sample_active_pixel_patch(x, y, 5)
+}
+
+#[tauri::command]
+fn pick_eyedropper_color(
+    app: AppHandle,
+    color_value: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    platform::write_clipboard_text(&color_value)?;
+    close_window_if_open(&app, EYEDROPPER_OVERLAY_LABEL);
+    state.snip_store.clear_active_session();
+    let _ = app.emit(
+        EVENT_ACTION_TOAST,
+        ToastPayload {
+            ok: true,
+            message: format!("已取色并复制 {color_value}"),
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_eyedropper_session(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    close_window_if_open(&app, EYEDROPPER_OVERLAY_LABEL);
+    state.snip_store.clear_active_session();
+}
+
+#[tauri::command]
+fn get_pin_image(
+    pin_id: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PinImagePayload, String> {
+    let entry = state.snip_store.get_pin(&pin_id)?;
+    Ok(PinImagePayload {
+        id: entry.id,
+        width: entry.width,
+        height: entry.height,
+        data_url: entry.data_url,
+        temp_path: entry.temp_path.to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+fn resize_pin_window(
+    app: AppHandle,
+    pin_id: String,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(&pin_id) {
+        win.set_size(PhysicalSize::new(width.max(48), height.max(48)))
+            .map_err(|e| format!("缩放贴图窗口失败: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn close_pin_window(app: AppHandle, pin_id: String, state: tauri::State<'_, Arc<AppState>>) {
+    close_window_if_open(&app, &pin_id);
+    state.snip_store.remove_pin(&pin_id);
+}
+
+#[tauri::command]
+fn pin_copy_image(
+    pin_id: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let entry = state.snip_store.get_pin(&pin_id)?;
+    platform::write_clipboard_rgba(entry.width, entry.height, &entry.rgba)?;
+    Ok(format!(
+        "已复制贴图 ({}×{}) 到剪贴板",
+        entry.width, entry.height
+    ))
+}
+
+#[tauri::command]
+fn pin_save_image(
+    pin_id: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let saved = state.snip_store.save_pin_to_pictures(&pin_id)?;
+    Ok(format!("已保存贴图到 {}", saved.display()))
+}
+
+#[tauri::command]
+async fn pin_archive_to_vault(
+    pin_id: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let entry = state.snip_store.get_pin(&pin_id)?;
+    let resp = state
+        .bridge_client
+        .archive_file(&entry.temp_path.to_string_lossy(), None)
+        .await?;
+    if !resp.ok {
+        return Err(resp.message.unwrap_or_else(|| "归档贴图失败".into()));
+    }
+    if let Some(ref link) = resp.wiki_link {
+        let _ = platform::write_clipboard_text(link);
+    }
+    Ok(format!(
+        "已归档到 {} 并复制 {}",
+        resp.vault_path.as_deref().unwrap_or("Vault"),
+        resp.wiki_link.as_deref().unwrap_or("双链")
+    ))
+}
+
+#[tauri::command]
+async fn pin_handoff_to_panel(
+    app: AppHandle,
+    pin_id: String,
+    target: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let entry = state.snip_store.get_pin(&pin_id)?;
+    let cursor = platform::get_cursor_pos();
+    let img_ctx = ContextPayload::from_image(
+        TriggerSource::Cli,
+        cursor,
+        ImageContext {
+            mime: "image/png".into(),
+            base64: None,
+            temp_path: Some(entry.temp_path.to_string_lossy().into_owned()),
+            width: entry.width,
+            height: entry.height,
+            source: ImageSource::RegionCapture,
+        },
+    );
+
+    match target.as_str() {
+        "ocr" => {
+            let mut ocr = platform::run_native_ocr_rgba(
+                entry.width,
+                entry.height,
+                &entry.rgba,
+                None,
+                "置顶贴图",
+            )?;
+            ocr.image_data_url = Some(entry.data_url);
+            ocr.image_temp_path = Some(entry.temp_path.to_string_lossy().into_owned());
+            let result = ActionExecutionResult::OcrResult { result: ocr };
+            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            Ok(())
+        }
+        "qr" => {
+            let qr = decode_qr_from_rgba(entry.width, entry.height, &entry.rgba, "置顶贴图")?;
+            let result = ActionExecutionResult::QrResult { result: qr };
+            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            Ok(())
+        }
+        "vlm" => {
+            let bridge_ai = state.bridge_client.fetch_ai_config().await.ok();
+            let local_vlm = state.settings.read().ok().and_then(|s| s.vlm.clone());
+            let config_status = match resolve_vlm_config(bridge_ai.as_ref(), local_vlm.as_ref()) {
+                Ok(cfg) => status_from_resolved(&cfg),
+                Err(st) => st,
+            };
+            let result = ActionExecutionResult::OpenVlmBubble {
+                config_status,
+                presets: builtin_vlm_presets(),
+                initial_prompt: None,
+                image_data_url: Some(entry.data_url),
+                image_temp_path: Some(entry.temp_path.to_string_lossy().into_owned()),
+                media_mime: Some("image/png".into()),
+                media_label: Some(format!("贴图 {}×{}", entry.width, entry.height)),
+                pdf_info: None,
+            };
+            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            Ok(())
+        }
+        other => Err(format!("未知的贴图转交目标: {other}")),
+    }
+}
+
+#[tauri::command]
+fn decode_qr_current_context(
+    image_path: Option<String>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<QrScanResult, String> {
+    let input = if let Some(path_str) = image_path.filter(|s| !s.trim().is_empty()) {
+        load_image_from_path(Path::new(&path_str))?
+    } else {
+        let context = state
+            .current_context
+            .read()
+            .map_err(|_| "context lock poisoned".to_string())?
+            .clone();
+        resolve_image_from_context_or_clipboard(&context)?
+            .ok_or_else(|| "当前没有可扫描的图片".to_string())?
+    };
+    decode_qr_from_rgba(input.width, input.height, &input.rgba, &input.source_label)
+}
+
+#[tauri::command]
+fn inspect_multimodal_file_cmd(path: String) -> Result<MultimodalFileInspect, String> {
+    inspect_multimodal_file(Path::new(&path))
+}
+
+#[tauri::command]
+fn process_image_file_cmd(request: ProcessImageRequest) -> Result<ImageProcessResult, String> {
+    let res = process_image_file(Path::new(&request.path), request.op, request.quality)?;
+    if let Some(ref uri) = res.data_uri {
+        let _ = platform::write_clipboard_text(uri);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn archive_path_to_vault(
+    path: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let resp = state.bridge_client.archive_file(&path, None).await?;
+    if !resp.ok {
+        return Err(resp.message.unwrap_or_else(|| "归档文件失败".into()));
+    }
+    if let Some(ref link) = resp.wiki_link {
+        let _ = platform::write_clipboard_text(link);
+    }
+    Ok(format!(
+        "已归档至 {} 并复制 {}",
+        resp.vault_path.as_deref().unwrap_or("Vault"),
+        resp.wiki_link.as_deref().unwrap_or("双链")
+    ))
+}
+
+#[tauri::command]
+fn save_media_transcribe_config(
+    config: MediaTranscribeConfig,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<SafeLocalSettingsView, String> {
+    if config.endpoint_url.trim().is_empty() {
+        return Err("转写接口 URL 不能为空".to_string());
+    }
+    let mut guard = state
+        .settings
+        .write()
+        .map_err(|_| "settings lock poisoned".to_string())?;
+    guard.media_transcribe = Some(config);
+    save_settings(&state.settings_path, &guard)?;
+    Ok(guard.to_safe_view())
+}
+
+#[tauri::command]
+async fn run_media_transcribe(
+    path: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let cfg = state
+        .settings
+        .read()
+        .map_err(|_| "settings lock poisoned".to_string())?
+        .media_transcribe
+        .clone()
+        .ok_or_else(|| "尚未配置音视频转写端点，请在下方填写本地 Whisper 或云端接口".to_string())?;
+    state
+        .vlm_client
+        .transcribe_media_file(&cfg, Path::new(&path))
+        .await
+}
+
+#[tauri::command]
+async fn open_pdf_in_vlm(
+    path: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ActionExecutionResult, String> {
+    let pdf_info = inspect_pdf_file(Path::new(&path))?;
+    let bridge_ai = state.bridge_client.fetch_ai_config().await.ok();
+    let local_vlm = state
+        .settings
+        .read()
+        .map_err(|_| "settings lock poisoned".to_string())?
+        .vlm
+        .clone();
+    let config_status = match resolve_vlm_config(bridge_ai.as_ref(), local_vlm.as_ref()) {
+        Ok(cfg) => status_from_resolved(&cfg),
+        Err(st) => st,
+    };
+
+    Ok(ActionExecutionResult::OpenVlmBubble {
+        config_status,
+        presets: builtin_vlm_presets(),
+        initial_prompt: Some(format!(
+            "请阅读并总结 PDF 文档《{}》（约 {} 页），给出核心摘要、关键数据与待办行动点。",
+            pdf_info.file_name, pdf_info.page_count_estimate
+        )),
+        image_data_url: None,
+        image_temp_path: Some(path),
+        media_mime: Some("application/pdf".into()),
+        media_label: Some(format!("PDF · {}", pdf_info.file_name)),
+        pdf_info: Some(pdf_info),
+    })
+}
+
 fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let open_item = MenuItem::with_id(app, "open_panel", "打开超级面板", true, None::<&str>)?;
+    let snip_item =
+        MenuItem::with_id(app, "start_snip", "智能吸框截图 / 贴图", true, None::<&str>)?;
+    let color_item = MenuItem::with_id(
+        app,
+        "start_eyedropper",
+        "屏幕放大镜取色",
+        true,
+        None::<&str>,
+    )?;
     let edit_actions =
         MenuItem::with_id(app, "edit_actions", "编辑 actions.yaml", true, None::<&str>)?;
     let install_ctx = MenuItem::with_id(
@@ -381,6 +1335,8 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         app,
         &[
             &open_item,
+            &snip_item,
+            &color_item,
             &edit_actions,
             &sep1,
             &install_ctx,
@@ -414,6 +1370,57 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     &extra,
                 );
                 show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
+            }
+            "start_snip" => {
+                let app_clone = app.clone();
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                tauri::async_runtime::spawn(async move {
+                    let fg_hwnd = state.foreground_hwnd.lock().ok().and_then(|g| *g);
+                    let cursor = platform::get_cursor_pos();
+                    hide_super_panel(&app_clone, false);
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                    let (uia, wins) = platform::collect_snip_snap_candidates(fg_hwnd, cursor);
+                    if let Ok(frame) = platform::capture_virtual_desktop() {
+                        let bounds = frame.bounds;
+                        if state
+                            .snip_store
+                            .set_active_session(frame, SnipMode::Toolbar, uia, wins)
+                            .is_ok()
+                        {
+                            let _ = launch_fullscreen_overlay(
+                                &app_clone,
+                                SNIP_OVERLAY_LABEL,
+                                "snip-overlay",
+                                "智能吸框截图",
+                                bounds,
+                            );
+                        }
+                    }
+                });
+            }
+            "start_eyedropper" => {
+                let app_clone = app.clone();
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                tauri::async_runtime::spawn(async move {
+                    hide_super_panel(&app_clone, false);
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                    if let Ok(frame) = platform::capture_virtual_desktop() {
+                        let bounds = frame.bounds;
+                        if state
+                            .snip_store
+                            .set_active_session(frame, SnipMode::Toolbar, Vec::new(), Vec::new())
+                            .is_ok()
+                        {
+                            let _ = launch_fullscreen_overlay(
+                                &app_clone,
+                                EYEDROPPER_OVERLAY_LABEL,
+                                "eyedropper",
+                                "屏幕取色器",
+                                bounds,
+                            );
+                        }
+                    }
+                });
             }
             "edit_actions" => {
                 let state = app.state::<Arc<AppState>>();
@@ -533,7 +1540,7 @@ pub fn run() {
         home_dir: home_dir.clone(),
         actions_path: actions_path.clone(),
         settings_path,
-        actions: RwLock::new(initial_actions.clone()),
+        actions: RwLock::new(initial_actions),
         settings: RwLock::new(initial_settings),
         current_context: RwLock::new(ContextPayload::empty(
             TriggerSource::Cli,
@@ -552,6 +1559,9 @@ pub fn run() {
             message: Some("正在探测 Obsidian 本机桥接...".into()),
         }),
         bridge_client: BridgeClient::new(home_dir),
+        vlm_client: VlmClient::new(),
+        vlm_cancellers: Mutex::new(HashMap::new()),
+        snip_store: SnipSessionStore::new(),
         memory_keeper,
         mouse_hook: Mutex::new(None),
         clipboard_monitor,
@@ -607,18 +1617,22 @@ pub fn run() {
         )
         .manage(state)
         .on_window_event(|window, event| {
-            if window.label() == SUPER_PANEL_LABEL {
+            let label = window.label();
+            if label == SUPER_PANEL_LABEL {
                 if let WindowEvent::CloseRequested { api, .. } = event {
-                    // Close button hides to tray — NEVER exits the resident engine
                     api.prevent_close();
                     hide_super_panel(window.app_handle(), false);
+                }
+            } else if label.starts_with("pin-") {
+                if let WindowEvent::Destroyed = event {
+                    let state = window.app_handle().state::<Arc<AppState>>();
+                    state.snip_store.remove_pin(label);
                 }
             }
         })
         .setup(move |app| {
             build_tray(app.handle())?;
 
-            // Register global clipboard hotkey (default Alt+Q)
             let hotkey = app_state_for_setup
                 .actions
                 .read()
@@ -628,7 +1642,6 @@ pub fn run() {
                 tracing::warn!("failed to register global shortcut {hotkey}: {err}");
             }
 
-            // Start dedicated WH_MOUSE_LL hook OS thread (Windows)
             let hook_cfg = app_state_for_setup
                 .actions
                 .read()
@@ -663,7 +1676,6 @@ pub fn run() {
                 }
             }
 
-            // Start actions.yaml hot-reload file watcher
             let app_for_watch = app.handle().clone();
             let state_for_watch = Arc::clone(&app_state_for_setup);
             let app_for_err = app.handle().clone();
@@ -696,7 +1708,6 @@ pub fn run() {
                 }
             }
 
-            // Initial non-blocking Obsidian bridge health probe
             let app_for_bridge = app.handle().clone();
             let state_for_bridge = Arc::clone(&app_state_for_setup);
             tauri::async_runtime::spawn(async move {
@@ -707,7 +1718,6 @@ pub fn run() {
                 let _ = app_for_bridge.emit(EVENT_BRIDGE_UPDATED, &summary);
             });
 
-            // Arm initial low-memory timer because window starts hidden in tray
             if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
                 let win_for_low = window.clone();
                 app_state_for_setup.memory_keeper.notify_hidden(move || {
@@ -715,7 +1725,6 @@ pub fn run() {
                 });
             }
 
-            // Handle cold-start CLI invocation (e.g. Win10 HKCU context menu click)
             let cli_cmd = CliCommand::parse_args(std::env::args().skip(1));
             if cli_cmd.has_invocation() {
                 handle_cli_invocation(app.handle(), cli_cmd);
@@ -735,6 +1744,34 @@ pub fn run() {
             get_context_menu_status,
             update_local_settings,
             copy_to_clipboard,
+            run_ocr_on_context,
+            get_vlm_config_status,
+            save_standalone_vlm_config,
+            start_vlm_stream,
+            cancel_vlm_stream,
+            start_snip_session,
+            get_snip_session_snapshot,
+            probe_uia_rect_at,
+            finish_snip_region,
+            cancel_snip_session,
+            start_eyedropper_session,
+            sample_eyedropper_patch,
+            pick_eyedropper_color,
+            cancel_eyedropper_session,
+            get_pin_image,
+            resize_pin_window,
+            close_pin_window,
+            pin_copy_image,
+            pin_save_image,
+            pin_archive_to_vault,
+            pin_handoff_to_panel,
+            decode_qr_current_context,
+            inspect_multimodal_file_cmd,
+            process_image_file_cmd,
+            archive_path_to_vault,
+            save_media_transcribe_config,
+            run_media_transcribe,
+            open_pdf_in_vlm,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OmniAssistant Tauri application");

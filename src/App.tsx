@@ -2,8 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionRow } from "./components/ActionRow";
 import { BuErGuoPanel } from "./components/BuErGuoPanel";
 import { ContextBanner } from "./components/ContextBanner";
+import { FileProcessPanel } from "./components/FileProcessPanel";
 import { LongTextModal } from "./components/LongTextModal";
+import { OcrPanel } from "./components/OcrPanel";
+import { QrPanel } from "./components/QrPanel";
 import { StatusBar } from "./components/StatusBar";
+import { VlmBubblePanel } from "./components/VlmBubblePanel";
 import { buildActionFunnel, type PanelFilterTab } from "./lib/funnel";
 import { createTauriBridgeApi, isTauriRuntime, type OmniBridgeApi } from "./lib/tauriBridge";
 import type {
@@ -14,7 +18,11 @@ import type {
   BuErGuoHit,
   ContextMenuStatus,
   ContextPayload,
+  FileProcessPanelPayload,
   LocalSettings,
+  OcrResultPayload,
+  OpenVlmBubblePayload,
+  QrScanResult,
   UrlExpansionOutcome,
 } from "./types/protocol";
 
@@ -80,6 +88,72 @@ const PREVIEW_ACTIONS_CONFIG: ActionsConfig = {
       kind: "obsidian_inbox",
     },
     {
+      id: "ocr-local-slot",
+      name: "离线 OCR 提取文字",
+      description: "Win10 原生 Windows.Media.Ocr 离线秒识，一键联动 udm=50 / 不贰过 / VLM",
+      prefix: "ocr",
+      icon: "scan",
+      layer: "L1",
+      pinToSuperPanel: true,
+      contexts: ["image", "files", "empty", "window"],
+      kind: "ocr_local",
+    },
+    {
+      id: "vlm-ask-slot",
+      name: "AI 看图问答 / 公式转 Markdown",
+      description: "多模态 VLM 流式气泡（优先继承 Obsidian AI 配置）",
+      prefix: "vlm",
+      icon: "eye",
+      layer: "L1",
+      pinToSuperPanel: true,
+      contexts: ["image", "files", "text"],
+      kind: "vlm_ask",
+    },
+    {
+      id: "snip-pin-slot",
+      name: "智能吸框截图并贴图",
+      description: "UIA ElementFromPoint 智能吸框 + 自由拖选截图与置顶贴图 Pin",
+      prefix: "snip",
+      icon: "scissors",
+      layer: "L1",
+      pinToSuperPanel: true,
+      contexts: ["empty", "window", "image", "text", "files"],
+      kind: "snip_pin",
+    },
+    {
+      id: "qr-decode-slot",
+      name: "离线二维码识别",
+      description: "纯 Rust rqrr 离线毫秒多码扫描",
+      prefix: "qr",
+      icon: "qrcode",
+      layer: "L1",
+      pinToSuperPanel: true,
+      contexts: ["image", "files", "empty", "window"],
+      kind: "qr_decode",
+    },
+    {
+      id: "color-pick-cursor",
+      name: "屏幕放大镜取色器",
+      description: "11×11 局部像素放大镜取色（HEX / RGB / HSL）",
+      prefix: "col",
+      icon: "palette",
+      layer: "L1",
+      pinToSuperPanel: true,
+      contexts: ["empty", "window", "image", "color"],
+      kind: "color_pick",
+    },
+    {
+      id: "file-process-slot",
+      name: "多模态文件快处理 (图片压缩 / WebP / PDF)",
+      description: "图片压缩、转 WebP、Base64、PDF 速览与音视频转写模板",
+      prefix: "fp",
+      icon: "sliders",
+      layer: "L1",
+      pinToSuperPanel: true,
+      contexts: ["files", "image"],
+      kind: "file_process",
+    },
+    {
       id: "win-toggle-topmost",
       name: "置顶 / 取消置顶当前窗口",
       description: "切换触发前前景窗口的 HWND_TOPMOST 置顶状态",
@@ -124,10 +198,42 @@ const INITIAL_SETTINGS: LocalSettings = {
 
 const TABS: { id: PanelFilterTab; label: string }[] = [
   { id: "all", label: "智能推荐" },
+  { id: "multimodal", label: "多模态工具" },
   { id: "L1", label: "L1 独立" },
   { id: "L2", label: "Obsidian" },
-  { id: "wave2", label: "Wave 2 槽位" },
 ];
+
+type ActiveSubpanel =
+  | {
+      kind: "buerguo";
+      query: string;
+      hits: BuErGuoHit[];
+      offline: boolean;
+      message?: string;
+    }
+  | {
+      kind: "longtext";
+      actionId: string;
+      actionName: string;
+      overrideText?: string;
+      outcome: Extract<UrlExpansionOutcome, { status: "exceeds_limit" }>;
+    }
+  | {
+      kind: "ocr";
+      result: OcrResultPayload;
+    }
+  | {
+      kind: "qr";
+      result: QrScanResult;
+    }
+  | {
+      kind: "vlm";
+      data: OpenVlmBubblePayload;
+    }
+  | {
+      kind: "file_process";
+      data: FileProcessPanelPayload;
+    };
 
 interface AppProps {
   api?: OmniBridgeApi;
@@ -151,18 +257,7 @@ export function App({ api: injectedApi }: AppProps) {
   const [executing, setExecuting] = useState(false);
 
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
-  const [buerguoState, setBuerguoState] = useState<{
-    query: string;
-    hits: BuErGuoHit[];
-    offline: boolean;
-    message?: string;
-  } | null>(null);
-  const [longTextPrompt, setLongTextPrompt] = useState<{
-    actionId: string;
-    actionName: string;
-    overrideText?: string;
-    outcome: Extract<UrlExpansionOutcome, { status: "exceeds_limit" }>;
-  } | null>(null);
+  const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
 
   const showToast = useCallback((ok: boolean, message: string) => {
     setToast({ ok, message });
@@ -170,11 +265,10 @@ export function App({ api: injectedApi }: AppProps) {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3200);
+    const timer = window.setTimeout(() => setToast(null), 3400);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Apply theme attribute to document root
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === "system") {
@@ -183,6 +277,68 @@ export function App({ api: injectedApi }: AppProps) {
       root.setAttribute("data-theme", settings.theme);
     }
   }, [settings.theme]);
+
+  const applyExecutionResult = useCallback(
+    (
+      action: ActionItem | null,
+      res: ActionExecutionResult,
+      overrideText?: string,
+    ) => {
+      switch (res.kind) {
+        case "opened_urls":
+          showToast(true, res.message);
+          if (isTauriRuntime()) {
+            void api.hidePanelAndRestoreFocus();
+          }
+          break;
+        case "url_length_exceeded":
+          setSubpanel({
+            kind: "longtext",
+            actionId: res.actionId,
+            actionName: res.actionName,
+            overrideText,
+            outcome: res.outcome,
+          });
+          break;
+        case "bu_er_guo_results":
+          setSubpanel({
+            kind: "buerguo",
+            query: res.query,
+            hits: res.hits,
+            offline: res.offline,
+            message: res.message,
+          });
+          break;
+        case "ocr_result":
+          setSubpanel({ kind: "ocr", result: res.result });
+          break;
+        case "qr_result":
+          setSubpanel({ kind: "qr", result: res.result });
+          break;
+        case "open_vlm_bubble":
+          setSubpanel({ kind: "vlm", data: res });
+          break;
+        case "file_process_panel":
+          setSubpanel({ kind: "file_process", data: res });
+          break;
+        case "launch_overlay":
+          showToast(true, res.message);
+          if (res.overlay === "snip") {
+            void api.startSnipSession(res.mode).catch((err) => showToast(false, String(err)));
+          } else if (res.overlay === "eyedropper") {
+            void api.startEyedropperSession().catch((err) => showToast(false, String(err)));
+          }
+          break;
+        case "message":
+          showToast(res.ok, res.message);
+          if (res.ok && action?.kind === "win_system" && isTauriRuntime()) {
+            void api.hidePanelAndRestoreFocus();
+          }
+          break;
+      }
+    },
+    [api, showToast],
+  );
 
   // Bootstrap + subscribe to Tauri backend push events
   useEffect(() => {
@@ -210,8 +366,7 @@ export function App({ api: injectedApi }: AppProps) {
           setQuery("");
           setActiveTab("all");
           setSelectedIndex(0);
-          setBuerguoState(null);
-          setLongTextPrompt(null);
+          setSubpanel(null);
           window.setTimeout(() => inputRef.current?.focus(), 0);
         }),
         api.onActionsUpdated((cfg) => {
@@ -227,6 +382,9 @@ export function App({ api: injectedApi }: AppProps) {
         api.onActionToast((t) => {
           showToast(t.ok, t.message);
         }),
+        api.onMultimodalResult((res) => {
+          applyExecutionResult(null, res);
+        }),
       ]);
       unlisteners.push(...subs);
     };
@@ -238,63 +396,19 @@ export function App({ api: injectedApi }: AppProps) {
       active = false;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [api, injectedApi, showToast]);
+  }, [api, applyExecutionResult, injectedApi, showToast]);
 
   const funnel = useMemo(
     () => buildActionFunnel(actionsConfig, context.kind, query, activeTab),
     [actionsConfig, context.kind, query, activeTab],
   );
 
-  // Keep selectedIndex clamped whenever filtered list changes
   useEffect(() => {
     setSelectedIndex((prev) => {
       if (funnel.flatItems.length === 0) return 0;
       return Math.min(prev, funnel.flatItems.length - 1);
     });
   }, [funnel.flatItems.length]);
-
-  const handleActionResult = useCallback(
-    (
-      action: ActionItem,
-      res: ActionExecutionResult,
-      overrideText?: string,
-    ) => {
-      switch (res.kind) {
-        case "opened_urls":
-          showToast(true, res.message);
-          if (isTauriRuntime()) {
-            void api.hidePanelAndRestoreFocus();
-          }
-          break;
-        case "url_length_exceeded":
-          setLongTextPrompt({
-            actionId: res.actionId,
-            actionName: res.actionName,
-            overrideText,
-            outcome: res.outcome,
-          });
-          break;
-        case "bu_er_guo_results":
-          setBuerguoState({
-            query: res.query,
-            hits: res.hits,
-            offline: res.offline,
-            message: res.message,
-          });
-          break;
-        case "wave2_extension_slot":
-          showToast(true, res.message);
-          break;
-        case "message":
-          showToast(res.ok, res.message);
-          if (res.ok && action.kind === "win_system" && isTauriRuntime()) {
-            void api.hidePanelAndRestoreFocus();
-          }
-          break;
-      }
-    },
-    [api, showToast],
-  );
 
   const runAction = useCallback(
     async (
@@ -314,14 +428,27 @@ export function App({ api: injectedApi }: AppProps) {
           forceTruncateUrl: options?.forceTruncateUrl,
           copyAndOpenBaseUrl: options?.copyAndOpenBaseUrl,
         });
-        handleActionResult(action, result, options?.overrideText);
+        applyExecutionResult(action, result, options?.overrideText);
       } catch (err) {
         showToast(false, `执行失败: ${String(err)}`);
       } finally {
         setExecuting(false);
       }
     },
-    [api, executing, handleActionResult, showToast],
+    [api, applyExecutionResult, executing, showToast],
+  );
+
+  const runActionById = useCallback(
+    (actionId: string, overrideText?: string) => {
+      const target = actionsConfig.actions.find((a) => a.id === actionId);
+      if (!target) {
+        showToast(false, `未在 actions.yaml 中找到动作 ${actionId}`);
+        return;
+      }
+      setSubpanel(null);
+      void runAction(target, { overrideText });
+    },
+    [actionsConfig.actions, runAction, showToast],
   );
 
   const executeSelected = useCallback(() => {
@@ -331,17 +458,49 @@ export function App({ api: injectedApi }: AppProps) {
     void runAction(target, { overrideText });
   }, [funnel.flatItems, funnel.prefixDispatch, runAction, selectedIndex]);
 
-  const handleFallbackGoogleAi = useCallback(
-    (fallbackQuery: string) => {
-      const googleAction = actionsConfig.actions.find((a) => a.id === "google-ai-search");
-      if (!googleAction) {
-        showToast(false, "未在 actions.yaml 中找到 google-ai-search 动作");
-        return;
+  const handleCopyText = useCallback(
+    async (text: string, label?: string) => {
+      try {
+        await api.copyToClipboard(text);
+        showToast(true, label ? `已复制${label}` : "已复制到剪贴板");
+      } catch (err) {
+        showToast(false, `复制失败: ${String(err)}`);
       }
-      setBuerguoState(null);
-      void runAction(googleAction, { overrideText: fallbackQuery });
     },
-    [actionsConfig.actions, runAction, showToast],
+    [api, showToast],
+  );
+
+  const handleHandoffOcrToVlm = useCallback(
+    async (ocrResult: OcrResultPayload, editedText: string) => {
+      try {
+        const configStatus = await api.getVlmConfigStatus();
+        const refinePrompt = editedText.trim()
+          ? `以下是本地离线 OCR 初步提取的文本，请对照原图进行精修，准确还原其中的数学公式（LaTeX）、Markdown 表格和排版细节：\n\n${editedText}`
+          : "请识别这张图片中的文字、数学公式（LaTeX）和表格，输出清晰的 Markdown。";
+
+        setSubpanel({
+          kind: "vlm",
+          data: {
+            kind: "open_vlm_bubble",
+            configStatus,
+            presets: [
+              { id: "explain_error", label: "解释报错截图", prompt: "请分析这张报错截图并给出排查和修复方案。" },
+              { id: "to_markdown_table", label: "转为 Markdown 表格", prompt: "请准确识别图片中的表格并转为标准 Markdown 表格。" },
+              { id: "extract_latex", label: "提取 LaTeX 公式", prompt: "请提取图片中的所有数学公式为标准 LaTeX。" },
+              { id: "translate_zh_en", label: "中英翻译图片", prompt: "请将图片文字进行高质量中英互译。" },
+            ],
+            initialPrompt: refinePrompt,
+            imageDataUrl: ocrResult.imageDataUrl,
+            imageTempPath: ocrResult.imageTempPath,
+            mediaMime: "image/png",
+            mediaLabel: `OCR 转交精修 · ${ocrResult.sourceLabel}`,
+          },
+        });
+      } catch (err) {
+        showToast(false, `转交 VLM 失败: ${String(err)}`);
+      }
+    },
+    [api, showToast],
   );
 
   // Global keyboard handling inside Super Panel
@@ -349,13 +508,8 @@ export function App({ api: injectedApi }: AppProps) {
     (e: React.KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        if (longTextPrompt) {
-          setLongTextPrompt(null);
-          inputRef.current?.focus();
-          return;
-        }
-        if (buerguoState) {
-          setBuerguoState(null);
+        if (subpanel) {
+          setSubpanel(null);
           inputRef.current?.focus();
           return;
         }
@@ -363,10 +517,10 @@ export function App({ api: injectedApi }: AppProps) {
         return;
       }
 
-      if (longTextPrompt || buerguoState) {
-        if (e.key === "Enter" && buerguoState && buerguoState.hits.length === 0) {
+      if (subpanel) {
+        if (e.key === "Enter" && subpanel.kind === "buerguo" && subpanel.hits.length === 0) {
           e.preventDefault();
-          handleFallbackGoogleAi(buerguoState.query);
+          runActionById("google-ai-search", subpanel.query);
         }
         return;
       }
@@ -396,15 +550,7 @@ export function App({ api: injectedApi }: AppProps) {
         setSelectedIndex(0);
       }
     },
-    [
-      activeTab,
-      api,
-      buerguoState,
-      executeSelected,
-      funnel.flatItems.length,
-      handleFallbackGoogleAi,
-      longTextPrompt,
-    ],
+    [activeTab, api, executeSelected, funnel.flatItems.length, runActionById, subpanel],
   );
 
   const handleProbeBridge = async () => {
@@ -446,71 +592,64 @@ export function App({ api: injectedApi }: AppProps) {
     }
   };
 
-  const handleCopyPixel = async (hex: string) => {
-    try {
-      await api.copyToClipboard(hex);
-      showToast(true, `已复制色值 ${hex}`);
-    } catch (err) {
-      showToast(false, `复制色值失败: ${String(err)}`);
-    }
-  };
-
   let runningFlatIdx = 0;
 
   return (
     <main className="super-panel" onKeyDown={handleKeyDown}>
-      <ContextBanner context={context} onCopyPixel={handleCopyPixel} />
+      <ContextBanner context={context} onCopyPixel={(hex) => void handleCopyText(hex, `色值 ${hex}`)} />
 
-      <div className="search-bar-wrap">
-        <span className="search-glyph" aria-hidden="true">
-          ⌘
-        </span>
-        <input
-          ref={inputRef}
-          className="search-input"
-          type="text"
-          aria-label="搜索动作或输入前缀指令"
-          placeholder="搜索动作、拼音首字母，或输入 ai <词> / bg <词> 直达…"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setSelectedIndex(0);
-          }}
-        />
-        {query && (
-          <button
-            type="button"
-            className="clear-btn"
-            aria-label="清空搜索"
-            onClick={() => {
-              setQuery("");
-              inputRef.current?.focus();
-            }}
-          >
-            ✕
-          </button>
-        )}
-      </div>
-
-      {!buerguoState && !longTextPrompt && (
-        <div className="filter-tabs" role="tablist" aria-label="动作分类筛选">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === t.id}
-              className={`filter-tab ${activeTab === t.id ? "is-active" : ""}`}
-              onClick={() => {
-                setActiveTab(t.id);
+      {!subpanel && (
+        <>
+          <div className="search-bar-wrap">
+            <span className="search-glyph" aria-hidden="true">
+              ⌘
+            </span>
+            <input
+              ref={inputRef}
+              className="search-input"
+              type="text"
+              aria-label="搜索动作或输入前缀指令"
+              placeholder="搜索动作、拼音首字母，或输入 ai <词> / bg <词> / ocr / snip 直达…"
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
                 setSelectedIndex(0);
-                inputRef.current?.focus();
               }}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+            />
+            {query && (
+              <button
+                type="button"
+                className="clear-btn"
+                aria-label="清空搜索"
+                onClick={() => {
+                  setQuery("");
+                  inputRef.current?.focus();
+                }}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div className="filter-tabs" role="tablist" aria-label="动作分类筛选">
+            {TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === t.id}
+                className={`filter-tab ${activeTab === t.id ? "is-active" : ""}`}
+                onClick={() => {
+                  setActiveTab(t.id);
+                  setSelectedIndex(0);
+                  inputRef.current?.focus();
+                }}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </>
       )}
 
       {toast && (
@@ -524,45 +663,118 @@ export function App({ api: injectedApi }: AppProps) {
       )}
 
       <div className="panel-body" ref={listRef}>
-        {longTextPrompt ? (
+        {subpanel?.kind === "longtext" ? (
           <LongTextModal
-            actionName={longTextPrompt.actionName}
-            outcome={longTextPrompt.outcome}
+            actionName={subpanel.actionName}
+            outcome={subpanel.outcome}
             onConfirmTruncate={() => {
-              const target = actionsConfig.actions.find((a) => a.id === longTextPrompt.actionId);
-              const overrideText = longTextPrompt.overrideText;
-              setLongTextPrompt(null);
+              const target = actionsConfig.actions.find((a) => a.id === subpanel.actionId);
+              const overrideText = subpanel.overrideText;
+              setSubpanel(null);
               if (target) {
                 void runAction(target, { overrideText, forceTruncateUrl: true });
               }
             }}
             onCopyAndOpenBase={() => {
-              const target = actionsConfig.actions.find((a) => a.id === longTextPrompt.actionId);
-              const overrideText = longTextPrompt.overrideText;
-              setLongTextPrompt(null);
+              const target = actionsConfig.actions.find((a) => a.id === subpanel.actionId);
+              const overrideText = subpanel.overrideText;
+              setSubpanel(null);
               if (target) {
                 void runAction(target, { overrideText, copyAndOpenBaseUrl: true });
               }
             }}
             onCancel={() => {
-              setLongTextPrompt(null);
+              setSubpanel(null);
               inputRef.current?.focus();
             }}
           />
-        ) : buerguoState ? (
+        ) : subpanel?.kind === "buerguo" ? (
           <BuErGuoPanel
-            query={buerguoState.query}
-            hits={buerguoState.hits}
-            offline={buerguoState.offline}
-            message={buerguoState.message}
+            query={subpanel.query}
+            hits={subpanel.hits}
+            offline={subpanel.offline}
+            message={subpanel.message}
             onOpenUri={(uri) => {
               void api.openExternalUrl(uri).then(() => {
                 if (isTauriRuntime()) void api.hidePanelAndRestoreFocus();
               });
             }}
-            onFallbackGoogleAi={handleFallbackGoogleAi}
+            onFallbackGoogleAi={(q) => runActionById("google-ai-search", q)}
             onBack={() => {
-              setBuerguoState(null);
+              setSubpanel(null);
+              inputRef.current?.focus();
+            }}
+          />
+        ) : subpanel?.kind === "ocr" ? (
+          <OcrPanel
+            result={subpanel.result}
+            onCopyText={(txt) => void handleCopyText(txt, "OCR 识别文本")}
+            onSearchGoogleAi={(txt) => runActionById("google-ai-search", txt)}
+            onSearchBuErGuo={(txt) => runActionById("obsidian-buerguo", txt)}
+            onSendToInbox={(txt) => runActionById("obsidian-inbox", txt)}
+            onHandoffToVlm={(ocr, txt) => void handleHandoffOcrToVlm(ocr, txt)}
+            onResnipOcr={() =>
+              void api.startSnipSession("ocr").catch((err) => showToast(false, String(err)))
+            }
+            onBack={() => {
+              setSubpanel(null);
+              inputRef.current?.focus();
+            }}
+          />
+        ) : subpanel?.kind === "qr" ? (
+          <QrPanel
+            result={subpanel.result}
+            onOpenUrl={(url) => {
+              void api.openExternalUrl(url).then(() => {
+                if (isTauriRuntime()) void api.hidePanelAndRestoreFocus();
+              });
+            }}
+            onCopyText={(txt) => void handleCopyText(txt, "二维码内容")}
+            onSearchGoogleAi={(txt) => runActionById("google-ai-search", txt)}
+            onSendToInbox={(txt) => runActionById("obsidian-inbox", txt)}
+            onResnipQr={() =>
+              void api.startSnipSession("qr").catch((err) => showToast(false, String(err)))
+            }
+            onBack={() => {
+              setSubpanel(null);
+              inputRef.current?.focus();
+            }}
+          />
+        ) : subpanel?.kind === "vlm" ? (
+          <VlmBubblePanel
+            api={api}
+            initialData={subpanel.data}
+            onCopyText={(txt, label) => void handleCopyText(txt, label)}
+            onSendToInbox={(txt) => runActionById("obsidian-inbox", txt)}
+            onOpenExternalUrl={(url) => void api.openExternalUrl(url)}
+            onToast={showToast}
+            onBack={() => {
+              setSubpanel(null);
+              inputRef.current?.focus();
+            }}
+          />
+        ) : subpanel?.kind === "file_process" ? (
+          <FileProcessPanel
+            api={api}
+            data={subpanel.data}
+            onCopyText={(txt) => void handleCopyText(txt)}
+            onSendToInbox={(txt) => runActionById("obsidian-inbox", txt)}
+            onOpenVlmFromPdf={(res) => applyExecutionResult(null, res)}
+            onRunOcrForPath={(p) =>
+              void api
+                .runOcrOnContext(undefined, p)
+                .then((ocr) => setSubpanel({ kind: "ocr", result: ocr }))
+                .catch((err) => showToast(false, String(err)))
+            }
+            onRunQrForPath={(p) =>
+              void api
+                .decodeQrCurrentContext(p)
+                .then((qr) => setSubpanel({ kind: "qr", result: qr }))
+                .catch((err) => showToast(false, String(err)))
+            }
+            onToast={showToast}
+            onBack={() => {
+              setSubpanel(null);
               inputRef.current?.focus();
             }}
           />
@@ -572,7 +784,7 @@ export function App({ api: injectedApi }: AppProps) {
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => handleFallbackGoogleAi(query || context.text || "")}
+              onClick={() => runActionById("google-ai-search", query || context.text || "")}
             >
               直接用 Google AI 搜索 (udm=50)
             </button>
