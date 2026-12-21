@@ -45,6 +45,7 @@ export const EVENT_RADIAL_MOVE = "omni://radial-move";
 export const EVENT_RADIAL_MODE = "omni://radial-mode";
 export const EVENT_RADIAL_CLOSE = "omni://radial-close";
 export const EVENT_ACTIONS_UPDATED = "omni://actions-updated";
+export const EVENT_SETTINGS_UPDATED = "omni://settings-updated";
 export const EVENT_ACTIONS_ERROR = "omni://actions-error";
 export const EVENT_BRIDGE_UPDATED = "omni://bridge-updated";
 export const EVENT_ACTION_TOAST = "omni://action-toast";
@@ -67,6 +68,7 @@ export interface OmniBridgeApi {
   commitRadialSector(sector: number): Promise<void>;
   cancelRadialMenu(): Promise<void>;
   updateTriggerSettings(request: UpdateTriggerSettingsRequest): Promise<ActionsConfig>;
+  openSettingsWindow(): Promise<void>;
   createStartMenuShortcut(): Promise<string>;
   setAutostartEnabled(enabled: boolean): Promise<boolean>;
   openExternalUrl(url: string): Promise<void>;
@@ -120,6 +122,7 @@ export interface OmniBridgeApi {
   onRadialMode(cb: (payload: RadialModePayload) => void): Promise<UnlistenFn>;
   onRadialClose(cb: () => void): Promise<UnlistenFn>;
   onActionsUpdated(cb: (config: ActionsConfig) => void): Promise<UnlistenFn>;
+  onSettingsUpdated(cb: (settings: LocalSettings) => void): Promise<UnlistenFn>;
   onActionsError(cb: (message: string) => void): Promise<UnlistenFn>;
   onBridgeUpdated(cb: (status: BridgeStatusSummary) => void): Promise<UnlistenFn>;
   onActionToast(cb: (toast: { ok: boolean; message: string }) => void): Promise<UnlistenFn>;
@@ -144,6 +147,7 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     cancelRadialMenu: () => invoke<void>("cancel_radial_menu"),
     updateTriggerSettings: (request) =>
       invoke<ActionsConfig>("update_trigger_settings", { request }),
+    openSettingsWindow: () => invoke<void>("open_settings_window"),
     createStartMenuShortcut: () => invoke<string>("create_start_menu_shortcut_cmd"),
     setAutostartEnabled: (enabled) => invoke<boolean>("set_autostart_enabled_cmd", { enabled }),
     openExternalUrl: (url) => invoke<void>("open_external_url", { url }),
@@ -161,6 +165,8 @@ export function createTauriBridgeApi(): OmniBridgeApi {
           enableWebviewLowMemory: Boolean(settings.enableWebviewLowMemory),
           webviewLowMemoryDelaySecs: settings.webviewLowMemoryDelaySecs,
           extraTerminalBlacklist: settings.extraTerminalBlacklist,
+          urlBrowser: settings.urlBrowser ?? "system",
+          urlBrowserPath: settings.urlBrowserPath ?? "",
         },
       }),
     checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update_cmd"),
@@ -235,6 +241,10 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onActionsUpdated: (cb) =>
       isTauriRuntime()
         ? listen<ActionsConfig>(EVENT_ACTIONS_UPDATED, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onSettingsUpdated: (cb) =>
+      isTauriRuntime()
+        ? listen<LocalSettings>(EVENT_SETTINGS_UPDATED, (e) => cb(e.payload))
         : Promise.resolve(noopUnlisten),
     onActionsError: (cb) =>
       isTauriRuntime()

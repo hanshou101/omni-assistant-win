@@ -44,7 +44,7 @@ const PREVIEW_ACTIONS_CONFIG: ActionsConfig = {
     sideButtonMode: "radial",
     panelLayout: "compact_cursor_anchor",
     radialDeadzonePx: 26,
-    radialHoverTriggerPx: 58,
+    radialHoverTriggerPx: 128,
     radialContextMode: "hybrid_anchored",
     autoHideOnBlur: true,
     clipboardHotkey: "Alt+Q",
@@ -504,6 +504,9 @@ export function App({ api: injectedApi }: AppProps) {
           setActionsConfig(cfg);
           showToast(true, "actions.yaml 已热重载生效");
         }),
+        api.onSettingsUpdated((nextSettings) => {
+          setSettings(nextSettings);
+        }),
         api.onActionsError((msg) => {
           showToast(false, `actions.yaml 语法错误（已保留旧配置）: ${msg}`);
         }),
@@ -557,6 +560,7 @@ export function App({ api: injectedApi }: AppProps) {
         overrideText?: string;
         forceTruncateUrl?: boolean;
         copyAndOpenBaseUrl?: boolean;
+        skipAskCompose?: boolean;
       },
     ) => {
       if (executing) return;
@@ -567,6 +571,7 @@ export function App({ api: injectedApi }: AppProps) {
           overrideText: options?.overrideText,
           forceTruncateUrl: options?.forceTruncateUrl,
           copyAndOpenBaseUrl: options?.copyAndOpenBaseUrl,
+          ...(options?.skipAskCompose ? { skipAskCompose: true } : {}),
         });
         applyExecutionResult(action, result, options?.overrideText);
       } catch (err) {
@@ -949,7 +954,13 @@ export function App({ api: injectedApi }: AppProps) {
             type="button"
             className="compact-util-btn"
             data-testid="compact-setup-btn"
-            onClick={() => openSubpanelExpanded({ kind: "setup_update" })}
+            onClick={() => {
+              if (isTauriRuntime()) {
+                void api.openSettingsWindow();
+              } else {
+                openSubpanelExpanded({ kind: "setup_update" });
+              }
+            }}
           >
             ⚙ 设置
           </button>
@@ -994,6 +1005,41 @@ export function App({ api: injectedApi }: AppProps) {
           })}
         </div>
         {!reverseOrder && utilityBar}
+      </main>
+    );
+  }
+
+  // Browser/preview fallback for Settings: renders cleanly as a standalone full-viewport view
+  // WITHOUT gluing Super Panel ContextBanner, SearchBar, or StatusBar around it!
+  // (In native Tauri runtime, clicking ⚙ 设置 opens a real independent OS Settings window.)
+  if (subpanel?.kind === "setup_update") {
+    return (
+      <main className="super-panel is-settings-preview" onKeyDown={handleKeyDown}>
+        <SetupUpdatePanel
+          api={api}
+          appVersion={appVersion}
+          actionsConfig={actionsConfig}
+          settings={settings}
+          contextMenuStatus={contextMenuStatus}
+          ahkDetected={ahkDetected}
+          ahkElevatedAboveSelf={ahkElevatedAboveSelf}
+          isElevated={isElevated}
+          rawInputActive={rawInputActive}
+          autostartEnabled={autostartEnabled}
+          latestUpdate={latestUpdate}
+          updateProgress={updateProgress}
+          toast={toast}
+          onActionsConfigChanged={setActionsConfig}
+          onSettingsChanged={setSettings}
+          onAutostartChanged={setAutostartEnabled}
+          onToggleContextMenu={handleToggleContextMenu}
+          onUpdateChecked={setLatestUpdate}
+          onToast={showToast}
+          onBack={() => {
+            setSubpanel(null);
+            inputRef.current?.focus();
+          }}
+        />
       </main>
     );
   }
@@ -1107,7 +1153,7 @@ export function App({ api: injectedApi }: AppProps) {
               directResultModalRef.current = false;
               setSubpanel(null);
               if (target) {
-                void runAction(target, { overrideText: combinedText });
+                void runAction(target, { overrideText: combinedText, skipAskCompose: true });
               }
             }}
             onCancel={dismissSubpanelOrClose}
@@ -1238,29 +1284,6 @@ export function App({ api: injectedApi }: AppProps) {
               inputRef.current?.focus();
             }}
           />
-        ) : subpanel?.kind === "setup_update" ? (
-          <SetupUpdatePanel
-            api={api}
-            appVersion={appVersion}
-            actionsConfig={actionsConfig}
-            settings={settings}
-            ahkDetected={ahkDetected}
-            ahkElevatedAboveSelf={ahkElevatedAboveSelf}
-            isElevated={isElevated}
-            rawInputActive={rawInputActive}
-            autostartEnabled={autostartEnabled}
-            latestUpdate={latestUpdate}
-            updateProgress={updateProgress}
-            onActionsConfigChanged={setActionsConfig}
-            onSettingsChanged={setSettings}
-            onAutostartChanged={setAutostartEnabled}
-            onUpdateChecked={setLatestUpdate}
-            onToast={showToast}
-            onBack={() => {
-              setSubpanel(null);
-              inputRef.current?.focus();
-            }}
-          />
         ) : funnel.groups.length === 0 ? (
           <div className="empty-state" data-testid="empty-actions">
             <p>没有匹配的动作</p>
@@ -1310,9 +1333,13 @@ export function App({ api: injectedApi }: AppProps) {
         theme={settings.theme}
         hasUpdate={Boolean(latestUpdate?.hasUpdate)}
         onProbeBridge={handleProbeBridge}
-        onOpenSetupUpdate={() =>
-          openSubpanelExpanded(subpanel?.kind === "setup_update" ? null : { kind: "setup_update" })
-        }
+        onOpenSetupUpdate={() => {
+          if (isTauriRuntime()) {
+            void api.openSettingsWindow();
+          } else {
+            openSubpanelExpanded({ kind: "setup_update" });
+          }
+        }}
         onOpenActionsYaml={() => void api.openActionsYaml()}
         onToggleContextMenu={handleToggleContextMenu}
         onCycleTheme={handleCycleTheme}

@@ -25,11 +25,15 @@ pub const RADIAL_ANGLES_DEG: [f64; 8] = [-90.0, -45.0, 0.0, 45.0, 90.0, 135.0, 1
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RadialInteractionMode {
-    /// Middle / Side button hold → flick past deadzone → release to commit (0ms latency).
-    HoldFlickRelease,
-    /// v0.2.1 Long-right-click hold → drag past outer boundary auto-commits; release on a sector
-    /// commits; release inside center deadzone cancels cleanly (zero lingering hover trap).
+    /// v0.2.2 Unified 8-direction wheel across ALL triggers (Right-long-press, Middle, Side):
+    /// 1. Drag past outer dashed boundary (`>= radial_hover_trigger_px`) -> immediate auto-commit;
+    /// 2. Release inside any sector (`deadzone..outer`) -> commit that sector;
+    /// 3. Release inside center circle (`< deadzone`) -> pure cancel (nothing happens).
+    Unified,
+    /// Legacy alias kept for protocol compatibility.
     HoldDragAutoOuter,
+    /// Legacy alias kept for protocol compatibility.
+    HoldFlickRelease,
     /// Legacy alias kept for protocol compatibility.
     HoverExitWaitingRelease,
     /// Legacy alias kept for protocol compatibility.

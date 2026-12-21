@@ -12,12 +12,72 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 /// Safely open an external http(s) or obsidian:// URL using Win32 ShellExecuteW.
 pub fn open_external_url(raw_url: &str) -> Result<(), String> {
+    open_external_url_with_browser(raw_url, "system", None)
+}
+
+/// Safely open an external URL with either the system default browser or a chosen browser
+/// (`"system"` | `"chrome"` | `"edge"` | `"firefox"` | `"custom"`).
+pub fn open_external_url_with_browser(
+    raw_url: &str,
+    browser: &str,
+    custom_path: Option<&str>,
+) -> Result<(), String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("无效 URL ({raw_url}): {e}"))?;
     match parsed.scheme() {
         "http" | "https" | "obsidian" => {}
         other => return Err(format!("拒绝打开不受支持的协议: {other}")),
     }
-    shell_execute_open(raw_url)
+
+    let normalized = browser.trim().to_ascii_lowercase();
+    if parsed.scheme() == "obsidian" || normalized.is_empty() || normalized == "system" {
+        return shell_execute_open(raw_url);
+    }
+
+    if let Some(exe) = resolve_browser_executable(&normalized, custom_path) {
+        Command::new(&exe)
+            .arg(raw_url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("使用指定浏览器 ({}) 打开失败: {e}", exe.display()))
+    } else if normalized == "custom" {
+        Err("未找到自定义浏览器可执行文件，请在「设置 → 搜索与 URL」检查路径".to_string())
+    } else {
+        // Fallback cleanly to system default browser if chosen browser is not installed
+        shell_execute_open(raw_url)
+    }
+}
+
+fn resolve_browser_executable(
+    browser: &str,
+    custom_path: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    if browser == "custom" {
+        let p = custom_path?.trim().trim_matches('"');
+        if p.is_empty() {
+            return None;
+        }
+        let pb = std::path::PathBuf::from(p);
+        return pb.is_file().then_some(pb);
+    }
+
+    let rel_candidates: &[&str] = match browser {
+        "chrome" => &[r"Google\Chrome\Application\chrome.exe"],
+        "edge" => &[r"Microsoft\Edge\Application\msedge.exe"],
+        "firefox" => &[r"Mozilla Firefox\firefox.exe"],
+        _ => return None,
+    };
+
+    for env_key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+        if let Ok(base) = std::env::var(env_key) {
+            for rel in rel_candidates {
+                let candidate = std::path::Path::new(&base).join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Open a local file (such as `actions.yaml`) with the user's default editor.

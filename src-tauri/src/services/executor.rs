@@ -18,7 +18,9 @@ use crate::core::ocr::OcrResultPayload;
 use crate::core::protocol::{encode_rgba_to_png, ContextPayload, FileCategory};
 use crate::core::qr::{decode_qr_from_rgba, QrScanResult};
 use crate::core::settings::LocalSettings;
-use crate::core::url_template::{expand_url_template, UrlExpansionOutcome};
+use crate::core::url_template::{
+    base_url_for_template, expand_url_template, template_uses_text, UrlExpansionOutcome,
+};
 use crate::core::vlm::{
     builtin_vlm_presets, resolve_vlm_config, status_from_resolved, VlmConfigStatus, VlmPreset,
 };
@@ -35,6 +37,8 @@ pub struct ExecuteActionRequest {
     pub force_truncate_url: bool,
     #[serde(default)]
     pub copy_and_open_base_url: bool,
+    #[serde(default)]
+    pub skip_ask_compose: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,18 +288,26 @@ pub async fn execute_action(
             effective_text,
             context.url.as_deref(),
             config.settings.url_max_encoded_chars,
+            config.settings.url_open_mode.as_str(),
             config.settings.url_overflow_policy.as_str(),
+            local_settings.url_browser.as_str(),
+            local_settings.url_browser_path.as_deref(),
             req.force_truncate_url,
             req.copy_and_open_base_url,
+            req.skip_ask_compose,
         ),
         ActionKind::UrlMulti => execute_multi_url(
             action,
             effective_text,
             context.url.as_deref(),
             config.settings.url_max_encoded_chars,
+            config.settings.url_open_mode.as_str(),
             config.settings.url_overflow_policy.as_str(),
+            local_settings.url_browser.as_str(),
+            local_settings.url_browser_path.as_deref(),
             req.force_truncate_url,
             req.copy_and_open_base_url,
+            req.skip_ask_compose,
         ),
         ActionKind::WinSystem => execute_win_system(action, context, target_window_hwnd),
         ActionKind::ObsidianInbox => {
@@ -518,14 +530,19 @@ fn execute_file_process(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_single_url(
     action: &ActionItem,
     text: &str,
     url_opt: Option<&str>,
     max_encoded_chars: usize,
+    url_open_mode: &str,
     overflow_policy: &str,
+    url_browser: &str,
+    url_browser_path: Option<&str>,
     force_truncate: bool,
     copy_and_open_base: bool,
+    skip_ask_compose: bool,
 ) -> ActionExecutionResult {
     let Some(template) = action.template.as_deref() else {
         return ActionExecutionResult::Message {
@@ -534,6 +551,35 @@ fn execute_single_url(
             copied_text: None,
         };
     };
+
+    let is_text_search = template_uses_text(template);
+    if is_text_search && !force_truncate && !copy_and_open_base {
+        if !skip_ask_compose && url_open_mode.eq_ignore_ascii_case("ask_compose") {
+            return ActionExecutionResult::OpenAskCompose {
+                initial_target_action_id: action.id.clone(),
+                quoted_text: text.to_string(),
+            };
+        }
+        if !skip_ask_compose && url_open_mode.eq_ignore_ascii_case("copy_and_open_base") {
+            let base_url = base_url_for_template(template);
+            let _ = platform::write_clipboard_text(text);
+            return match platform::open_external_url_with_browser(
+                &base_url,
+                url_browser,
+                url_browser_path,
+            ) {
+                Ok(()) => ActionExecutionResult::OpenedUrls {
+                    urls: vec![base_url],
+                    message: format!("已复制内容并打开 {} 空白页，直接 Ctrl+V 粘贴", action.name),
+                },
+                Err(e) => ActionExecutionResult::Message {
+                    ok: false,
+                    message: format!("打开浏览器失败: {e}"),
+                    copied_text: None,
+                },
+            };
+        }
+    }
 
     let outcome = expand_url_template(
         template,
@@ -549,17 +595,19 @@ fn execute_single_url(
         || (!force_truncate && overflow_policy.eq_ignore_ascii_case("copy_and_open_base"));
 
     match outcome {
-        UrlExpansionOutcome::Ready { url, .. } => match platform::open_external_url(&url) {
-            Ok(()) => ActionExecutionResult::OpenedUrls {
-                urls: vec![url],
-                message: format!("已打开 {}", action.name),
-            },
-            Err(e) => ActionExecutionResult::Message {
-                ok: false,
-                message: format!("打开浏览器失败: {e}"),
-                copied_text: None,
-            },
-        },
+        UrlExpansionOutcome::Ready { url, .. } => {
+            match platform::open_external_url_with_browser(&url, url_browser, url_browser_path) {
+                Ok(()) => ActionExecutionResult::OpenedUrls {
+                    urls: vec![url],
+                    message: format!("已打开 {}", action.name),
+                },
+                Err(e) => ActionExecutionResult::Message {
+                    ok: false,
+                    message: format!("打开浏览器失败: {e}"),
+                    copied_text: None,
+                },
+            }
+        }
         UrlExpansionOutcome::ExceedsLimit {
             ref truncated_url,
             ref base_url,
@@ -567,7 +615,11 @@ fn execute_single_url(
             ..
         } => {
             if effective_truncate {
-                match platform::open_external_url(truncated_url) {
+                match platform::open_external_url_with_browser(
+                    truncated_url,
+                    url_browser,
+                    url_browser_path,
+                ) {
                     Ok(()) => ActionExecutionResult::OpenedUrls {
                         urls: vec![truncated_url.clone()],
                         message: format!(
@@ -583,7 +635,11 @@ fn execute_single_url(
                 }
             } else if effective_copy_open {
                 let _ = platform::write_clipboard_text(text);
-                match platform::open_external_url(base_url) {
+                match platform::open_external_url_with_browser(
+                    base_url,
+                    url_browser,
+                    url_browser_path,
+                ) {
                     Ok(()) => ActionExecutionResult::OpenedUrls {
                         urls: vec![base_url.clone()],
                         message: format!(
@@ -608,14 +664,19 @@ fn execute_single_url(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_multi_url(
     action: &ActionItem,
     text: &str,
     url_opt: Option<&str>,
     max_encoded_chars: usize,
+    url_open_mode: &str,
     overflow_policy: &str,
+    url_browser: &str,
+    url_browser_path: Option<&str>,
     force_truncate: bool,
     copy_and_open_base: bool,
+    skip_ask_compose: bool,
 ) -> ActionExecutionResult {
     let Some(templates) = action.templates.as_ref() else {
         return ActionExecutionResult::Message {
@@ -624,6 +685,41 @@ fn execute_multi_url(
             copied_text: None,
         };
     };
+
+    let any_text_search = templates.iter().any(|t| template_uses_text(t));
+    if any_text_search && !force_truncate && !copy_and_open_base && !skip_ask_compose {
+        if url_open_mode.eq_ignore_ascii_case("ask_compose") {
+            return ActionExecutionResult::OpenAskCompose {
+                initial_target_action_id: action.id.clone(),
+                quoted_text: text.to_string(),
+            };
+        }
+        if url_open_mode.eq_ignore_ascii_case("copy_and_open_base") {
+            let _ = platform::write_clipboard_text(text);
+            let mut base_urls = Vec::with_capacity(templates.len());
+            for tpl in templates {
+                let u = base_url_for_template(tpl);
+                if let Err(e) =
+                    platform::open_external_url_with_browser(&u, url_browser, url_browser_path)
+                {
+                    return ActionExecutionResult::Message {
+                        ok: false,
+                        message: format!("并发打开 URL 失败: {e}"),
+                        copied_text: None,
+                    };
+                }
+                base_urls.push(u);
+            }
+            return ActionExecutionResult::OpenedUrls {
+                message: format!(
+                    "已复制内容并打开 {} 个空白页 ({})，直接 Ctrl+V 粘贴",
+                    base_urls.len(),
+                    action.name
+                ),
+                urls: base_urls,
+            };
+        }
+    }
 
     let effective_truncate =
         force_truncate || (!copy_and_open_base && overflow_policy.eq_ignore_ascii_case("truncate"));
@@ -663,7 +759,8 @@ fn execute_multi_url(
     }
 
     for url in &urls_to_open {
-        if let Err(e) = platform::open_external_url(url) {
+        if let Err(e) = platform::open_external_url_with_browser(url, url_browser, url_browser_path)
+        {
             return ActionExecutionResult::Message {
                 ok: false,
                 message: format!("并发打开 URL 失败: {e}"),
@@ -927,5 +1024,100 @@ async fn execute_obsidian_cockpit(
             message: err,
             copied_text: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::actions::default_actions_config;
+    use crate::core::protocol::{CursorPos, TriggerSource};
+
+    #[tokio::test]
+    async fn short_url_respects_url_open_mode_ask_compose_copy_base_and_direct() {
+        let mut cfg = default_actions_config();
+        let ctx = ContextPayload::from_text(
+            TriggerSource::LongRightClick,
+            CursorPos { x: 100, y: 100 },
+            "Rust ownership".into(),
+        );
+        let bridge = BridgeClient::new(std::env::temp_dir());
+        let local = LocalSettings::default();
+
+        // 1. urlOpenMode = "ask_compose" opens Quick Ask even for short text
+        cfg.settings.url_open_mode = "ask_compose".into();
+        let res_ask = execute_action(
+            &cfg,
+            &ctx,
+            &ExecuteActionRequest {
+                action_id: "google-ai-search".into(),
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: false,
+            },
+            &bridge,
+            &local,
+            None,
+        )
+        .await;
+        match res_ask {
+            ActionExecutionResult::OpenAskCompose {
+                initial_target_action_id,
+                quoted_text,
+            } => {
+                assert_eq!(initial_target_action_id, "google-ai-search");
+                assert_eq!(quoted_text, "Rust ownership");
+            }
+            other => panic!("expected OpenAskCompose, got {other:?}"),
+        }
+
+        // 2. Submitting from AskComposePanel with skip_ask_compose = true actually opens the URL (no loop!)
+        let res_submitted = execute_action(
+            &cfg,
+            &ctx,
+            &ExecuteActionRequest {
+                action_id: "google-ai-search".into(),
+                override_text: Some("解释一下\n\n「Rust ownership」".into()),
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: true,
+            },
+            &bridge,
+            &local,
+            None,
+        )
+        .await;
+        match res_submitted {
+            ActionExecutionResult::OpenedUrls { urls, .. } => {
+                assert_eq!(urls.len(), 1);
+                assert!(urls[0].starts_with("https://www.google.com/search?udm=50&q="));
+            }
+            other => panic!("expected OpenedUrls, got {other:?}"),
+        }
+
+        // 3. urlOpenMode = "copy_and_open_base" opens clean base URL even for short text
+        cfg.settings.url_open_mode = "copy_and_open_base".into();
+        let res_base = execute_action(
+            &cfg,
+            &ctx,
+            &ExecuteActionRequest {
+                action_id: "google-ai-search".into(),
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: false,
+            },
+            &bridge,
+            &local,
+            None,
+        )
+        .await;
+        match res_base {
+            ActionExecutionResult::OpenedUrls { urls, .. } => {
+                assert_eq!(urls, vec!["https://www.google.com/search?udm=50"]);
+            }
+            other => panic!("expected OpenedUrls(base_url), got {other:?}"),
+        }
     }
 }

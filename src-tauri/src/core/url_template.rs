@@ -86,6 +86,26 @@ pub fn truncate_to_encoded_limit(input: &str, max_encoded_bytes: usize) -> (&str
     (&input[..last_valid_idx], kept_chars)
 }
 
+/// Compute the clean blank/landing URL for a search template when copying text to clipboard
+/// instead of putting it into the query string (strips empty trailing `&q=` / `?q=`).
+pub fn base_url_for_template(template: &str) -> String {
+    let raw = apply_placeholders(template, "", "", "", "");
+    if let Some(stripped) = raw.strip_suffix("&q=") {
+        return stripped.to_string();
+    }
+    if let Some(stripped) = raw.strip_suffix("?q=") {
+        return stripped.to_string();
+    }
+    raw
+}
+
+/// True when the template interpolates user search text (`{{encoded_text}}`, `{{raw_text}}`, `{{text}}`).
+pub fn template_uses_text(template: &str) -> bool {
+    template.contains("{{encoded_text}}")
+        || template.contains("{{raw_text}}")
+        || template.contains("{{text}}")
+}
+
 /// Expand a declarative URL template with strict `encodeURIComponent` and explicit length guard.
 /// NEVER silently drops text: returns `ExceedsLimit` when encoded payload exceeds `max_encoded_chars`.
 pub fn expand_url_template(
@@ -110,7 +130,7 @@ pub fn expand_url_template(
             url_str,
             &encoded_url,
         );
-        let base_url = apply_placeholders(template, "", "", "", "");
+        let base_url = base_url_for_template(template);
         return UrlExpansionOutcome::ExceedsLimit {
             encoded_len: encoded_text.len(),
             limit: max_encoded_chars,

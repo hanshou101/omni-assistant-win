@@ -181,15 +181,16 @@ describe("Super Panel App", () => {
     await user.click(screen.getByTestId("panel-pin-btn"));
     expect(api.setPanelPinned).toHaveBeenCalledWith(true);
 
-    // Open Setup & Update subpanel and test Vault discovery + plugin sync + check update
+    // Open categorized Settings view and test Obsidian tab + System/Update tab
     await user.click(screen.getByTestId("status-setup-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("setup-update-panel")).toBeInTheDocument();
-      expect(screen.getByDisplayValue("D:\\DemoVault")).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId("btn-check-update"));
-    expect(api.checkForUpdate).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByTestId("settings-tab-obsidian"));
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("D:\\DemoVault")).toBeInTheDocument();
+    });
 
     await user.type(screen.getByTestId("input-plugin-source"), "D:\\dist\\omni-assistant");
     await user.click(screen.getByTestId("btn-sync-plugin"));
@@ -201,9 +202,14 @@ describe("Super Panel App", () => {
       autoSyncOnStartup: false,
     });
 
+    await user.click(screen.getByTestId("settings-tab-system"));
+    await user.click(screen.getByTestId("btn-check-update"));
+    expect(api.checkForUpdate).toHaveBeenCalledTimes(1);
+
     await user.click(screen.getByTestId("btn-relaunch-admin"));
     expect(api.relaunchAsAdmin).toHaveBeenCalledTimes(1);
 
+    await user.click(screen.getByTestId("settings-back-btn"));
     await user.click(screen.getByTestId("panel-close-btn"));
     expect(api.hidePanelAndRestoreFocus).toHaveBeenCalled();
   });

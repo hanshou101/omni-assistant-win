@@ -38,12 +38,14 @@ export function makeMockApi(
         sideButtonMode: "radial",
         panelLayout: "compact_cursor_anchor",
         radialDeadzonePx: 26,
-        radialHoverTriggerPx: 58,
+        radialHoverTriggerPx: 128,
         radialContextMode: "hybrid_anchored",
         autoHideOnBlur: true,
         clipboardHotkey: "Alt+Q",
         clipboardAutoPasteWindowSec: 3,
         urlMaxEncodedChars: 1800,
+        urlOpenMode: "direct_url",
+        urlOverflowPolicy: "ask",
       },
       actions: [
         {
@@ -133,6 +135,7 @@ export function makeMockApi(
         ...req,
       },
     })),
+    openSettingsWindow: vi.fn().mockResolvedValue(undefined),
     createStartMenuShortcut: vi
       .fn()
       .mockResolvedValue("C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\万能助手\\万能助手 OmniAssistant.lnk"),
@@ -325,6 +328,7 @@ export function makeMockApi(
     onRadialMode: vi.fn().mockResolvedValue(() => {}),
     onRadialClose: vi.fn().mockResolvedValue(() => {}),
     onActionsUpdated: vi.fn().mockResolvedValue(() => {}),
+    onSettingsUpdated: vi.fn().mockResolvedValue(() => {}),
     onActionsError: vi.fn().mockResolvedValue(() => {}),
     onBridgeUpdated: vi.fn().mockResolvedValue(() => {}),
     onActionToast: vi.fn().mockResolvedValue(() => {}),

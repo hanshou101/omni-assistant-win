@@ -138,12 +138,22 @@ pub struct LocalSettings {
     /// Optional audio/video transcription extension endpoint (local Whisper / cloud API).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_transcribe: Option<MediaTranscribeConfig>,
+    /// Browser used to open external HTTP(S) URLs: `"system"` (default) | `"chrome"` | `"edge"` | `"firefox"` | `"custom"`.
+    #[serde(default = "default_url_browser")]
+    pub url_browser: String,
+    /// Optional custom browser executable path when `url_browser == "custom"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_browser_path: Option<String>,
     /// Optional Obsidian plugin source for one-click install/sync into a Vault from the Windows engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obsidian_plugin_source: Option<ObsidianPluginSourceConfig>,
 }
 
 fn default_theme() -> String {
+    "system".to_string()
+}
+
+fn default_url_browser() -> String {
     "system".to_string()
 }
 
@@ -167,6 +177,8 @@ impl Default for LocalSettings {
             extra_terminal_blacklist: Vec::new(),
             vlm: None,
             media_transcribe: None,
+            url_browser: default_url_browser(),
+            url_browser_path: None,
             obsidian_plugin_source: None,
         }
     }
@@ -184,6 +196,9 @@ pub struct SafeLocalSettingsView {
     pub enable_webview_low_memory: bool,
     pub webview_low_memory_delay_secs: u64,
     pub extra_terminal_blacklist: Vec<String>,
+    pub url_browser: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url_browser_path: Option<String>,
     pub has_standalone_vlm: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vlm_provider: Option<String>,
@@ -217,6 +232,8 @@ impl LocalSettings {
             enable_webview_low_memory: self.enable_webview_low_memory,
             webview_low_memory_delay_secs: self.webview_low_memory_delay_secs,
             extra_terminal_blacklist: self.extra_terminal_blacklist.clone(),
+            url_browser: self.url_browser.clone(),
+            url_browser_path: self.url_browser_path.clone(),
             has_standalone_vlm: self
                 .vlm
                 .as_ref()

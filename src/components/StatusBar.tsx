@@ -61,9 +61,10 @@ export function StatusBar({
           className={`status-btn ${hasUpdate ? "has-update-badge" : ""}`}
           data-testid="status-setup-btn"
           onClick={onOpenSetupUpdate}
-          title="打开内置设置、自动更新、Obsidian 插件一键同步与 AHK 共存状态"
+          title={hasUpdate ? "打开设置（有新版本可用）" : "打开设置"}
         >
-          {hasUpdate ? "✨ 更新与设置" : "⚙ 更新与插件"}
+          ⚙ 设置
+          {hasUpdate && <span className="status-update-dot" aria-label="有新版本" />}
         </button>
         <button
           type="button"

@@ -77,6 +77,7 @@ use crate::services::vlm_client::VlmClient;
 
 pub const SUPER_PANEL_LABEL: &str = "super-panel";
 pub const RADIAL_MENU_LABEL: &str = "radial-menu";
+pub const SETTINGS_WINDOW_LABEL: &str = "settings";
 pub const SNIP_OVERLAY_LABEL: &str = "snip-overlay";
 pub const EYEDROPPER_OVERLAY_LABEL: &str = "eyedropper-overlay";
 
@@ -95,6 +96,7 @@ pub const EVENT_RADIAL_MOVE: &str = "omni://radial-move";
 pub const EVENT_RADIAL_MODE: &str = "omni://radial-mode";
 pub const EVENT_RADIAL_CLOSE: &str = "omni://radial-close";
 pub const EVENT_ACTIONS_UPDATED: &str = "omni://actions-updated";
+pub const EVENT_SETTINGS_UPDATED: &str = "omni://settings-updated";
 pub const EVENT_ACTIONS_ERROR: &str = "omni://actions-error";
 pub const EVENT_BRIDGE_UPDATED: &str = "omni://bridge-updated";
 pub const EVENT_ACTION_TOAST: &str = "omni://action-toast";
@@ -130,6 +132,8 @@ pub struct RadialOpenPayload {
     pub hover_trigger_px: i32,
     pub window_size: i32,
     pub theme: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_move: Option<RadialMovePayload>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -250,6 +254,10 @@ struct UpdateSafeSettingsRequest {
     webview_low_memory_delay_secs: u64,
     #[serde(default)]
     extra_terminal_blacklist: Vec<String>,
+    #[serde(default)]
+    url_browser: Option<String>,
+    #[serde(default)]
+    url_browser_path: Option<String>,
 }
 
 fn default_true_req() -> bool {
@@ -297,6 +305,8 @@ struct UpdateTriggerSettingsRequest {
     radial_hover_trigger_px: Option<i32>,
     #[serde(default)]
     radial_context_mode: Option<String>,
+    #[serde(default)]
+    url_open_mode: Option<String>,
     #[serde(default)]
     url_overflow_policy: Option<String>,
     #[serde(default)]
@@ -712,6 +722,7 @@ fn execute_radial_sector_session(
                 override_text: None,
                 force_truncate_url: false,
                 copy_and_open_base_url: false,
+                skip_ask_compose: false,
             },
             &state_arc.bridge_client,
             &local_settings,
@@ -783,6 +794,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
             source,
             anchor,
             mode,
+            initial_move,
         } => {
             let extra = state
                 .settings
@@ -833,6 +845,11 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                 hover_trigger_px: hover_logical.clamp(32, 220),
                 window_size: placement.logical_size,
                 theme,
+                initial_move: initial_move.map(|(dx_phys, dy_phys, sector)| RadialMovePayload {
+                    dx: ((dx_phys as f64) / scale).round() as i32,
+                    dy: ((dy_phys as f64) / scale).round() as i32,
+                    sector,
+                }),
             };
 
             if let Ok(mut guard) = state.radial_session.lock() {
@@ -918,7 +935,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                         foreground_hwnd: captured.foreground_hwnd,
                         slots,
                         scale_factor: 1.0,
-                        mode: RadialInteractionMode::HoldFlickRelease,
+                        mode: RadialInteractionMode::Unified,
                     }
                 }
             };
@@ -1248,6 +1265,7 @@ fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
                     override_text: None,
                     force_truncate_url: false,
                     copy_and_open_base_url: false,
+                    skip_ask_compose: false,
                 },
                 &state_arc.bridge_client,
                 &local_settings,
@@ -1547,6 +1565,9 @@ fn update_trigger_settings(
         if let Some(ref rc) = request.radial_context_mode {
             cfg.settings.radial_context_mode = rc.trim().to_ascii_lowercase();
         }
+        if let Some(ref om) = request.url_open_mode {
+            cfg.settings.url_open_mode = om.trim().to_ascii_lowercase();
+        }
         if let Some(ref pol) = request.url_overflow_policy {
             cfg.settings.url_overflow_policy = pol.trim().to_ascii_lowercase();
         }
@@ -1554,6 +1575,48 @@ fn update_trigger_settings(
             cfg.settings.url_max_encoded_chars = limit.clamp(64, 32000);
         }
     })
+}
+
+fn open_or_focus_settings_window(app: &AppHandle) {
+    hide_super_panel(app, false);
+    let app_for_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(existing) = app_for_main.get_webview_window(SETTINGS_WINDOW_LABEL) {
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            return;
+        }
+        let builder = WebviewWindowBuilder::new(
+            &app_for_main,
+            SETTINGS_WINDOW_LABEL,
+            WebviewUrl::App("index.html?view=settings".into()),
+        )
+        .title("万能助手 · 设置")
+        .inner_size(860.0, 620.0)
+        .min_inner_size(700.0, 480.0)
+        .resizable(true)
+        .decorations(true)
+        .always_on_top(false)
+        .skip_taskbar(false)
+        .center()
+        .focused(true);
+
+        match builder.build() {
+            Ok(win) => {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            Err(err) => {
+                tracing::error!("failed to create standalone settings window: {err}");
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn open_settings_window(app: AppHandle) {
+    open_or_focus_settings_window(&app);
 }
 
 #[tauri::command]
@@ -1578,8 +1641,13 @@ fn set_autostart_enabled_cmd(
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    platform::open_external_url(&url)
+fn open_external_url(url: String, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    let (browser, custom) = state
+        .settings
+        .read()
+        .map(|s| (s.url_browser.clone(), s.url_browser_path.clone()))
+        .unwrap_or_else(|_| ("system".into(), None));
+    platform::open_external_url_with_browser(&url, &browser, custom.as_deref())
 }
 
 #[tauri::command]
@@ -1619,6 +1687,7 @@ fn get_context_menu_status() -> ContextMenuStatus {
 
 #[tauri::command]
 fn update_local_settings(
+    app: AppHandle,
     settings: UpdateSafeSettingsRequest,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<SafeLocalSettingsView, String> {
@@ -1633,12 +1702,29 @@ fn update_local_settings(
     current.enable_webview_low_memory = settings.enable_webview_low_memory;
     current.webview_low_memory_delay_secs = settings.webview_low_memory_delay_secs;
     current.extra_terminal_blacklist = settings.extra_terminal_blacklist;
+    if let Some(browser) = settings.url_browser {
+        let norm = browser.trim().to_ascii_lowercase();
+        current.url_browser = match norm.as_str() {
+            "chrome" | "edge" | "firefox" | "custom" => norm,
+            _ => "system".to_string(),
+        };
+    }
+    if let Some(path) = settings.url_browser_path {
+        let trimmed = path.trim().to_string();
+        current.url_browser_path = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+    }
 
     save_settings(&state.settings_path, &current)?;
     state
         .memory_keeper
         .set_idle_delay_secs(current.webview_low_memory_delay_secs);
-    Ok(current.to_safe_view())
+    let safe_view = current.to_safe_view();
+    let _ = app.emit(EVENT_SETTINGS_UPDATED, &safe_view);
+    Ok(safe_view)
 }
 
 #[tauri::command]
@@ -2491,6 +2577,8 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let autostart_now = platform::check_autostart_enabled();
 
     let open_item = MenuItem::with_id(app, "open_panel", "打开超级面板", true, None::<&str>)?;
+    let open_settings_item =
+        MenuItem::with_id(app, "open_settings", "⚙ 打开设置...", true, None::<&str>)?;
     let snip_item =
         MenuItem::with_id(app, "start_snip", "智能吸框截图 / 贴图", true, None::<&str>)?;
     let color_item = MenuItem::with_id(
@@ -2506,7 +2594,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let toggle_radial = CheckMenuItem::with_id(
         app,
         "toggle_radial_mode",
-        "🎯 8 方向轮盘盲操（关闭即切回老式面板触发）",
+        "🎯 8 方向轮盘（右键/中键统一规则，关闭即切回老式面板）",
         true,
         !init_settings
             .middle_button_mode
@@ -2617,6 +2705,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         app,
         &[
             &open_item,
+            &open_settings_item,
             &snip_item,
             &color_item,
             &edit_actions,
@@ -2678,6 +2767,9 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 if !captured.suppressed_by_uac {
                     show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
                 }
+            }
+            "open_settings" => {
+                open_or_focus_settings_window(app);
             }
             "start_snip" => {
                 let app_clone = app.clone();
@@ -2754,7 +2846,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                         ToastPayload {
                             ok: true,
                             message: if on {
-                                "已开启 8 方向轮盘盲操（中键一甩 / 长按右键松开轻滑）".into()
+                                "已开启 8 方向轮盘（右键长按与中键统一：出圈自发 / 扇区松手发 / 中心松手取消）".into()
                             } else {
                                 "已切回经典中键 / 长按右键直接弹出面板方式".into()
                             },
@@ -3532,6 +3624,7 @@ pub fn run() {
             commit_radial_sector,
             cancel_radial_menu,
             update_trigger_settings,
+            open_settings_window,
             create_start_menu_shortcut_cmd,
             set_autostart_enabled_cmd,
             open_external_url,
