@@ -126,4 +126,31 @@ describe("3-tier funnel & prefix dispatch", () => {
     const funnel = buildActionFunnel(SAMPLE_CONFIG, "empty", "beg");
     expect(funnel.flatItems.map((a) => a.id)).toContain("obsidian-buerguo");
   });
+
+  it("excludes actions with enabled: false from both prefix dispatch and funnel tiers", () => {
+    const withDisabled: ActionsConfig = {
+      ...SAMPLE_CONFIG,
+      actions: [
+        ...SAMPLE_CONFIG.actions,
+        {
+          id: "disabled-item",
+          name: "已停用测试动作",
+          prefix: "off",
+          icon: "zap",
+          layer: "L1",
+          pinToSuperPanel: true,
+          enabled: false,
+          contexts: ["text"],
+          kind: "url",
+          template: "https://example.com/?q={{encoded_text}}",
+        },
+      ],
+    };
+
+    expect(detectPrefixDispatch(withDisabled.actions, "off test")).toBeNull();
+    const funnel = buildActionFunnel(withDisabled, "text", "");
+    expect(funnel.flatItems.some((a) => a.id === "disabled-item")).toBe(false);
+    const search = buildActionFunnel(withDisabled, "text", "已停用");
+    expect(search.flatItems.some((a) => a.id === "disabled-item")).toBe(false);
+  });
 });

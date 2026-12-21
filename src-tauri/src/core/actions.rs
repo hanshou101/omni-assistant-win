@@ -39,6 +39,9 @@ fn default_long_right_click_move_tolerance_px() -> i32 {
 fn default_true() -> bool {
     true
 }
+fn is_true(v: &bool) -> bool {
+    *v
+}
 fn default_clipboard_hotkey() -> String {
     "Alt+Q".to_string()
 }
@@ -100,6 +103,8 @@ pub struct ActionItem {
     pub layer: ActionLayer,
     #[serde(default)]
     pub pin_to_super_panel: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub contexts: Vec<ContextKind>,
     pub kind: ActionKind,
@@ -113,6 +118,8 @@ pub struct ActionItem {
     pub system_action: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension_slot: Option<String>,
 }
@@ -511,10 +518,11 @@ pub fn match_prefix_command<'a>(config: &'a ActionsConfig, input: &str) -> Optio
     let (prefix_token, rest) = trimmed.split_once(char::is_whitespace)?;
     let prefix_lower = prefix_token.to_ascii_lowercase();
     let action = config.actions.iter().find(|a| {
-        a.prefix
-            .as_deref()
-            .map(|p| p.eq_ignore_ascii_case(&prefix_lower))
-            .unwrap_or(false)
+        a.enabled
+            && a.prefix
+                .as_deref()
+                .map(|p| p.eq_ignore_ascii_case(&prefix_lower))
+                .unwrap_or(false)
     })?;
     Some(PrefixMatch {
         action,
@@ -543,6 +551,9 @@ pub fn filter_and_rank_actions<'a>(
         .iter()
         .enumerate()
         .filter_map(|(idx, action)| {
+            if !action.enabled {
+                return None;
+            }
             let ctx_ok = action_matches_context(action, kind);
             if q.is_empty() {
                 if !ctx_ok {
@@ -681,6 +692,55 @@ actions:
         let first_unpinned = ranked.iter().position(|a| !a.pin_to_super_panel).unwrap();
         let last_pinned = ranked.iter().rposition(|a| a.pin_to_super_panel).unwrap();
         assert!(last_pinned < first_unpinned);
+    }
+
+    #[test]
+    fn disabled_actions_are_excluded_and_prompt_field_roundtrips() {
+        let yaml = r#"
+version: 1
+settings:
+  longRightClickMs: 260
+  longRightClickMoveTolerancePx: 8
+  middleClickEnabled: true
+  clipboardHotkey: "Alt+Q"
+  clipboardAutoPasteWindowSec: 5
+  urlMaxEncodedChars: 1800
+actions:
+  - id: disabled-ai
+    name: "已停用搜索"
+    prefix: "off"
+    layer: L1
+    pinToSuperPanel: true
+    enabled: false
+    contexts: ["text"]
+    kind: url
+    template: "https://example.com/?q={{encoded_text}}"
+  - id: custom-vlm
+    name: "自定义 VLM"
+    prefix: "vlm"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["image", "files"]
+    kind: vlm_ask
+    prompt: "请提取图片中的核心表格为 Markdown"
+"#;
+        let cfg = parse_and_validate_yaml(yaml).unwrap();
+        assert!(!cfg.actions[0].enabled);
+        assert!(cfg.actions[1].enabled);
+        assert_eq!(
+            cfg.actions[1].prompt.as_deref(),
+            Some("请提取图片中的核心表格为 Markdown")
+        );
+
+        assert!(match_prefix_command(&cfg, "off hello").is_none());
+        let ranked = filter_and_rank_actions(&cfg, ContextKind::Text, "");
+        assert!(ranked.iter().all(|a| a.id != "disabled-ai"));
+
+        let reserialized = serde_yaml_ng::to_string(&cfg).unwrap();
+        assert!(reserialized.contains("enabled: false"));
+        assert!(reserialized.contains("prompt:"));
+        let reparsed = parse_and_validate_yaml(&reserialized).unwrap();
+        assert_eq!(reparsed, cfg);
     }
 
     proptest! {

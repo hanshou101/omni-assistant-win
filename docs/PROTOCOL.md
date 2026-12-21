@@ -87,15 +87,21 @@ settings:
 actions:
   - id: google-ai-search
     name: "Google AI 搜索"
+    description: "直开 Google AI 模式 (udm=50) 快速检索当前内容"
     prefix: "ai"
     icon: "sparkles"
     layer: "L1"               # L1=引擎可独立秒开执行 | L2=优先走 Obsidian 插件联动
     pinToSuperPanel: true
-    contexts: ["text", "url"]
+    enabled: true             # 可选，默认 true；设为 false 时双端均隐藏且不参与前缀触发
+    contexts: ["text", "url"] # 空数组 [] 表示匹配任意上下文
     kind: "url"
     template: "https://www.google.com/search?udm=50&q={{encoded_text}}"
     longTextFallback: "vlm_or_ai_bubble"
 ```
+
+> **动作项可选扩展字段（双端无损往返）**：`description`、`prefix`、`icon`、`enabled`（默认 `true`）、`template`（`kind: url` 必填）、`templates`（`kind: url_multi` 必填）、`longTextFallback`、`systemAction`（`kind: win_system` 必填）、`commandId`（`kind: obsidian_cockpit` 必填）、`prompt`（`kind: vlm_ask` 默认提示词）、`extensionSlot`（`kind: file_process` 未来模态扩展槽）。
+> **URL 模板占位符**：`{{encoded_text}}`（严格 `encodeURIComponent`）、`{{encoded_url}}`、`{{url}}`，原始文本同时兼容 `{{text}}` 与 `{{raw_text}}`。
+> **设置数值校验区间**：`longRightClickMs` `80..3000`、`longRightClickMoveTolerancePx` `0..200`、`clipboardAutoPasteWindowSec` `0..60`、`urlMaxEncodedChars` `64..32000`；`actions` 列表不可为空。
 
 ### 3.1 支持的 `kind` 枚举
 

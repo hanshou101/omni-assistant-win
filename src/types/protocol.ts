@@ -114,6 +114,7 @@ export interface ActionItem {
   icon: string;
   layer: ActionLayer;
   pinToSuperPanel: boolean;
+  enabled?: boolean;
   contexts: ContextKind[];
   kind: ActionKind;
   template?: string;
@@ -121,6 +122,7 @@ export interface ActionItem {
   longTextFallback?: string;
   systemAction?: string;
   commandId?: string;
+  prompt?: string;
   extensionSlot?: string;
 }
 

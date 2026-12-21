@@ -139,6 +139,7 @@ fn apply_placeholders(
     template
         .replace("{{encoded_text}}", encoded_text)
         .replace("{{raw_text}}", raw_text)
+        .replace("{{text}}", raw_text)
         .replace("{{encoded_url}}", encoded_url)
         .replace("{{url}}", raw_url)
 }
@@ -198,6 +199,23 @@ mod tests {
                 assert_eq!(fallback.as_deref(), Some("vlm_or_ai_bubble"));
             }
             other => panic!("expected ExceedsLimit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn raw_text_and_text_placeholders_expand_identically() {
+        let a = expand_url_template(
+            "https://example.com/#{{raw_text}}",
+            "hello",
+            None,
+            1800,
+            None,
+        );
+        let b = expand_url_template("https://example.com/#{{text}}", "hello", None, 1800, None);
+        assert_eq!(a, b);
+        match a {
+            UrlExpansionOutcome::Ready { url, .. } => assert_eq!(url, "https://example.com/#hello"),
+            other => panic!("expected Ready, got {other:?}"),
         }
     }
 
