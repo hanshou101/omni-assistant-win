@@ -34,6 +34,39 @@
    - 图片文件（`.png/.jpg/.webp/.bmp`）：非破坏性无损压缩 PNG、有损压缩 JPEG（可调质量）、纯 Rust 转 WebP、转 Data URI Base64 复制、一键归档 Vault 复制 `![[双链]]`。
    - PDF / 音视频扩展路由（`.pdf`/`.mp3`/`.wav`/`.m4a`/`.mp4`）：内置 PDF 结构速览与一键送 VLM 总结；内置 WAV/MP4/MP3 容器速览与一键可配置的音视频转写扩展模板（对接本地 Whisper / OpenAI Whisper / Gemini 原生音视频）。
 
+## Windows 10/11 一步安装与更新
+
+### 方式一：PowerShell 一步安装 / 更新便携版并启动（推荐）
+
+打开普通 Windows PowerShell（无需管理员权限，支持 Win10 自带 PowerShell 5.1 与 PowerShell 7），直接复制粘贴整行回车：
+
+```powershell
+$s = Join-Path $env:TEMP "install-omni-assistant.ps1"; irm https://raw.githubusercontent.com/hanshou101/omni-assistant-win/main/scripts/install-win10.ps1 -OutFile $s; & $s -CreateDesktopShortcut -Launch
+```
+
+如偏好标准安装程序（带开始菜单快捷方式与控制面板卸载项），把参数改为 `-Mode setup`：
+
+```powershell
+$s = Join-Path $env:TEMP "install-omni-assistant.ps1"; irm https://raw.githubusercontent.com/hanshou101/omni-assistant-win/main/scripts/install-win10.ps1 -OutFile $s; & $s -Mode setup
+```
+
+### Windows Defender 白名单添加（可选，仅在遇到误报/拦截时执行）
+
+本仓库为开源自编译、未购买商业代码签名证书的二进制程序。若 SmartScreen / Defender 拦截：
+
+- **命令行（需以管理员身份打开 PowerShell，一次性配置，配完可关窗）**：
+  ```powershell
+  Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\OmniAssistant"
+  ```
+- **图形界面（备选）**：打开「Windows 安全中心 → 病毒和威胁防护 → 病毒和威胁防护设置（管理设置）→ 排除项（添加或删除排除项）→ 添加排除项 → 文件夹」，选择 `%LOCALAPPDATA%\OmniAssistant`。
+
+### 方式二：手动下载 GitHub Release
+
+前往 [Releases 页面](https://github.com/hanshou101/omni-assistant-win/releases) 下载：
+- 免安装便携版：`OmniAssistant-<version>-x64-portable.exe`
+- 标准安装程序：`OmniAssistant_<version>_x64-setup.exe`
+- 哈希校验文件：`SHA256SUMS.txt`
+
 ## 发布流水线
 
 - 推送 `v*` tag（如 `git tag v0.1.0 && git push origin v0.1.0`）或在 GitHub Actions 手动运行 `Release Windows Installer & Portable`（`.github/workflows/release.yml`），自动在 `windows-latest` 执行全套测试、构建便携 `.exe` + NSIS 安装包 + `SHA256SUMS.txt` 并发布 GitHub Release。

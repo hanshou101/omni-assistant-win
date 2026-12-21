@@ -50,7 +50,9 @@ export function detectPrefixDispatch(
   if (!match) return null;
   const [, rawPrefix, rawArg] = match;
   const prefixLower = rawPrefix.toLowerCase();
-  const action = actions.find((a) => a.prefix?.toLowerCase() === prefixLower);
+  const action = actions.find(
+    (a) => a.enabled !== false && a.prefix?.toLowerCase() === prefixLower,
+  );
   if (!action) return null;
   return {
     action,
@@ -72,7 +74,8 @@ export function buildActionFunnel(
   query: string,
   tab: PanelFilterTab = "all",
 ): FunnelResult {
-  const tabFiltered = config.actions.filter((a) => {
+  const activeActions = config.actions.filter((a) => a.enabled !== false);
+  const tabFiltered = activeActions.filter((a) => {
     if (tab === "L1") return a.layer === "L1" && !isMultimodalAction(a);
     if (tab === "L2") return a.layer === "L2";
     if (tab === "multimodal") return isMultimodalAction(a);
@@ -81,7 +84,7 @@ export function buildActionFunnel(
 
   const trimmed = query.trim();
   if (trimmed.length > 0) {
-    const prefixDispatch = detectPrefixDispatch(config.actions, query);
+    const prefixDispatch = detectPrefixDispatch(activeActions, query);
     if (prefixDispatch) {
       return {
         prefixDispatch,

@@ -244,6 +244,17 @@ pub async fn execute_action(
         };
     };
 
+    if !action.enabled {
+        return ActionExecutionResult::Message {
+            ok: false,
+            message: format!(
+                "动作「{}」已被停用，可在 actions.yaml 中重新启用",
+                action.name
+            ),
+            copied_text: None,
+        };
+    }
+
     let fallback_vault_path = local_settings.vault_path.as_ref().map(PathBuf::from);
 
     let effective_text = req
@@ -293,7 +304,14 @@ pub async fn execute_action(
         ActionKind::ObsidianCockpit => execute_obsidian_cockpit(action, bridge).await,
         ActionKind::OcrLocal => execute_ocr_local(context),
         ActionKind::VlmAsk => {
-            execute_vlm_ask(context, effective_text, bridge, local_settings).await
+            execute_vlm_ask(
+                context,
+                effective_text,
+                action.prompt.as_deref(),
+                bridge,
+                local_settings,
+            )
+            .await
         }
         ActionKind::SnipPin => ActionExecutionResult::LaunchOverlay {
             overlay: "snip".into(),
@@ -348,6 +366,7 @@ fn execute_ocr_local(context: &ContextPayload) -> ActionExecutionResult {
 async fn execute_vlm_ask(
     context: &ContextPayload,
     effective_text: &str,
+    action_prompt: Option<&str>,
     bridge: &BridgeClient,
     local_settings: &LocalSettings,
 ) -> ActionExecutionResult {
@@ -356,6 +375,11 @@ async fn execute_vlm_ask(
         Ok(resolved) => status_from_resolved(&resolved),
         Err(unconfigured) => unconfigured,
     };
+
+    let default_action_prompt = action_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
 
     // Check if user selected a PDF file first
     if let Some(pdf_file) = context
@@ -368,7 +392,8 @@ async fn execute_vlm_ask(
             config_status,
             presets: builtin_vlm_presets(),
             initial_prompt: if effective_text.is_empty() {
-                Some("请提炼这份 PDF 文档的核心观点、关键结论和行动要点。".into())
+                default_action_prompt
+                    .or_else(|| Some("请提炼这份 PDF 文档的核心观点、关键结论和行动要点。".into()))
             } else {
                 Some(effective_text.to_string())
             },
@@ -386,7 +411,7 @@ async fn execute_vlm_ask(
             config_status,
             presets: builtin_vlm_presets(),
             initial_prompt: if effective_text.is_empty() {
-                None
+                default_action_prompt
             } else {
                 Some(effective_text.to_string())
             },
@@ -403,7 +428,7 @@ async fn execute_vlm_ask(
         config_status,
         presets: builtin_vlm_presets(),
         initial_prompt: if effective_text.is_empty() {
-            None
+            default_action_prompt
         } else {
             Some(effective_text.to_string())
         },

@@ -1,7 +1,7 @@
 {
   "name": "omni-assistant-win",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "OmniAssistant Windows Native Engine (Rust + Tauri v2 + React/TS/Vite)",
   "type": "module",
   "scripts": {
