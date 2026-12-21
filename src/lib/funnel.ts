@@ -1,0 +1,142 @@
+import type { ActionItem, ActionsConfig, ContextKind } from "../types/protocol";
+import { fuzzyScore } from "./pinyin";
+
+export type PanelFilterTab = "all" | "L1" | "L2" | "wave2";
+
+export interface PrefixDispatch {
+  action: ActionItem;
+  prefix: string;
+  argument: string;
+}
+
+export interface FunnelGroup {
+  id: "prefix" | "pinned" | "recommended" | "wave2" | "search";
+  label: string;
+  items: ActionItem[];
+}
+
+export interface FunnelResult {
+  prefixDispatch: PrefixDispatch | null;
+  groups: FunnelGroup[];
+  flatItems: ActionItem[];
+}
+
+export function actionMatchesContext(action: ActionItem, kind: ContextKind): boolean {
+  return action.contexts.length === 0 || action.contexts.includes(kind);
+}
+
+/**
+ * Detect prefix command syntax such as `ai rust tauri` or `bg git rebase`.
+ */
+export function detectPrefixDispatch(
+  actions: ActionItem[],
+  query: string,
+): PrefixDispatch | null {
+  const trimmedStart = query.trimStart();
+  const match = /^([a-zA-Z0-9_-]+)\s+(.*)$/s.exec(trimmedStart);
+  if (!match) return null;
+  const [, rawPrefix, rawArg] = match;
+  const prefixLower = rawPrefix.toLowerCase();
+  const action = actions.find((a) => a.prefix?.toLowerCase() === prefixLower);
+  if (!action) return null;
+  return {
+    action,
+    prefix: rawPrefix,
+    argument: rawArg.trim(),
+  };
+}
+
+/**
+ * 3-tier Super Panel funnel:
+ * - Instant prefix command (`ai <term>`, `bg <term>`, etc.)
+ * - Tier 1: Pinned high-frequency actions matching context
+ * - Tier 2: Context-recommended L1/L2 actions
+ * - Tier 3: Wave 2 multimodal slots & fuzzy/pinyin full-catalog search
+ */
+export function buildActionFunnel(
+  config: ActionsConfig,
+  contextKind: ContextKind,
+  query: string,
+  tab: PanelFilterTab = "all",
+): FunnelResult {
+  const tabFiltered = config.actions.filter((a) => {
+    if (tab === "L1") return a.layer === "L1" && !a.extensionSlot;
+    if (tab === "L2") return a.layer === "L2";
+    if (tab === "wave2") return Boolean(a.extensionSlot);
+    return true;
+  });
+
+  const trimmed = query.trim();
+  if (trimmed.length > 0) {
+    const prefixDispatch = detectPrefixDispatch(config.actions, query);
+    if (prefixDispatch) {
+      return {
+        prefixDispatch,
+        groups: [
+          {
+            id: "prefix",
+            label: `前缀直达 · ${prefixDispatch.prefix}`,
+            items: [prefixDispatch.action],
+          },
+        ],
+        flatItems: [prefixDispatch.action],
+      };
+    }
+
+    const scored = tabFiltered
+      .map((action, index) => {
+        const prefixScore = action.prefix
+          ? action.prefix.toLowerCase() === trimmed.toLowerCase()
+            ? 140
+            : action.prefix.toLowerCase().startsWith(trimmed.toLowerCase())
+              ? 110
+              : 0
+          : 0;
+        const nameScore = fuzzyScore(action.name, trimmed);
+        const idScore = fuzzyScore(action.id, trimmed);
+        const descScore = action.description ? Math.floor(fuzzyScore(action.description, trimmed) * 0.7) : 0;
+        const best = Math.max(prefixScore, nameScore, idScore, descScore);
+        if (best <= 0) return null;
+
+        const ctxBonus = actionMatchesContext(action, contextKind) ? 15 : 0;
+        const pinBonus = action.pinToSuperPanel ? 8 : 0;
+        return { action, score: best + ctxBonus + pinBonus, index };
+      })
+      .filter((x): x is { action: ActionItem; score: number; index: number } => x !== null)
+      .sort((a, b) => b.score - a.score || a.index - b.index);
+
+    const items = scored.map((s) => s.action);
+    return {
+      prefixDispatch: null,
+      groups: items.length > 0 ? [{ id: "search", label: `匹配动作 (${items.length})`, items }] : [],
+      flatItems: items,
+    };
+  }
+
+  // Empty query -> structured 3-tier funnel
+  const candidates =
+    tab === "wave2"
+      ? tabFiltered
+      : tabFiltered.filter((a) => actionMatchesContext(a, contextKind));
+
+  const pinned = candidates.filter((a) => a.pinToSuperPanel && !a.extensionSlot);
+  const recommended = candidates.filter((a) => !a.pinToSuperPanel && !a.extensionSlot);
+  const wave2 = candidates.filter((a) => Boolean(a.extensionSlot));
+
+  const groups: FunnelGroup[] = [];
+  if (pinned.length > 0) {
+    groups.push({ id: "pinned", label: "高频置顶", items: pinned });
+  }
+  if (recommended.length > 0) {
+    groups.push({ id: "recommended", label: "上下文推荐", items: recommended });
+  }
+  if (wave2.length > 0) {
+    groups.push({ id: "wave2", label: "Wave 2 多模态扩展槽", items: wave2 });
+  }
+
+  return {
+    prefixDispatch: null,
+    groups,
+    flatItems: groups.flatMap((g) => g.items),
+  };
+}

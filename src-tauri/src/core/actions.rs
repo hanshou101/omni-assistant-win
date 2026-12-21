@@ -1,0 +1,697 @@
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::core::protocol::ContextKind;
+
+#[derive(Debug, Error)]
+pub enum ActionsError {
+    #[error("YAML parse error: {0}")]
+    Parse(#[from] serde_yaml_ng::Error),
+    #[error("validation error: {0}")]
+    Validation(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionSettings {
+    #[serde(default = "default_long_right_click_ms")]
+    pub long_right_click_ms: u64,
+    #[serde(default = "default_long_right_click_move_tolerance_px")]
+    pub long_right_click_move_tolerance_px: i32,
+    #[serde(default = "default_true")]
+    pub middle_click_enabled: bool,
+    #[serde(default = "default_clipboard_hotkey")]
+    pub clipboard_hotkey: String,
+    #[serde(default = "default_clipboard_window_sec")]
+    pub clipboard_auto_paste_window_sec: u64,
+    #[serde(default = "default_url_max_encoded_chars")]
+    pub url_max_encoded_chars: usize,
+}
+
+fn default_long_right_click_ms() -> u64 {
+    260
+}
+fn default_long_right_click_move_tolerance_px() -> i32 {
+    8
+}
+fn default_true() -> bool {
+    true
+}
+fn default_clipboard_hotkey() -> String {
+    "Alt+Q".to_string()
+}
+fn default_clipboard_window_sec() -> u64 {
+    3
+}
+fn default_url_max_encoded_chars() -> usize {
+    1800
+}
+
+impl Default for ActionSettings {
+    fn default() -> Self {
+        Self {
+            long_right_click_ms: default_long_right_click_ms(),
+            long_right_click_move_tolerance_px: default_long_right_click_move_tolerance_px(),
+            middle_click_enabled: default_true(),
+            clipboard_hotkey: default_clipboard_hotkey(),
+            clipboard_auto_paste_window_sec: default_clipboard_window_sec(),
+            url_max_encoded_chars: default_url_max_encoded_chars(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActionLayer {
+    L1,
+    L2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    Url,
+    UrlMulti,
+    OcrLocal,
+    VlmAsk,
+    SnipPin,
+    QrDecode,
+    ColorPick,
+    FileProcess,
+    WinSystem,
+    ObsidianInbox,
+    ObsidianBuerguo,
+    ObsidianArchive,
+    ObsidianCockpit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default = "default_icon")]
+    pub icon: String,
+    pub layer: ActionLayer,
+    #[serde(default)]
+    pub pin_to_super_panel: bool,
+    #[serde(default)]
+    pub contexts: Vec<ContextKind>,
+    pub kind: ActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub templates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_text_fallback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_slot: Option<String>,
+}
+
+fn default_icon() -> String {
+    "zap".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionsConfig {
+    pub version: u32,
+    #[serde(default)]
+    pub settings: ActionSettings,
+    pub actions: Vec<ActionItem>,
+}
+
+pub const DEFAULT_ACTIONS_YAML: &str = r#"version: 1
+settings:
+  longRightClickMs: 260
+  longRightClickMoveTolerancePx: 8
+  middleClickEnabled: true
+  clipboardHotkey: "Alt+Q"
+  clipboardAutoPasteWindowSec: 3
+  urlMaxEncodedChars: 1800
+actions:
+  - id: google-ai-search
+    name: "Google AI 搜索"
+    description: "直开 Google AI 模式 (udm=50) 快速检索当前内容"
+    prefix: "ai"
+    icon: "sparkles"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["text", "url"]
+    kind: url
+    template: "https://www.google.com/search?udm=50&q={{encoded_text}}"
+    longTextFallback: "vlm_or_ai_bubble"
+
+  - id: dual-ai-compare
+    name: "双引擎对比 (Google AI + Perplexity)"
+    description: "并发打开 Google AI (udm=50) 与 Perplexity 交叉对照"
+    prefix: "vs"
+    icon: "columns"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["text", "url"]
+    kind: url_multi
+    templates:
+      - "https://www.google.com/search?udm=50&q={{encoded_text}}"
+      - "https://www.perplexity.ai/search?q={{encoded_text}}"
+    longTextFallback: "vlm_or_ai_bubble"
+
+  - id: google-web-udm14
+    name: "Google 纯网页 (udm=14)"
+    description: "无 AI 摘要干扰的纯净网页检索"
+    prefix: "gg"
+    icon: "globe"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["text", "url"]
+    kind: url
+    template: "https://www.google.com/search?udm=14&q={{encoded_text}}"
+
+  - id: perplexity-search
+    name: "Perplexity 检索"
+    description: "使用 Perplexity 深度检索并附来源引用"
+    prefix: "pp"
+    icon: "search"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["text", "url"]
+    kind: url
+    template: "https://www.perplexity.ai/search?q={{encoded_text}}"
+
+  - id: chatgpt-search
+    name: "ChatGPT 提问"
+    description: "将内容直接送入 ChatGPT 对话框"
+    prefix: "gpt"
+    icon: "message"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["text", "url"]
+    kind: url
+    template: "https://chatgpt.com/?q={{encoded_text}}"
+
+  - id: claude-search
+    name: "Claude 提问"
+    description: "将内容直接送入 Claude 新建对话"
+    prefix: "cl"
+    icon: "cpu"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["text", "url"]
+    kind: url
+    template: "https://claude.ai/new?q={{encoded_text}}"
+
+  - id: grok-search
+    name: "Grok 检索"
+    description: "使用 Grok 检索实时资讯与技术讨论"
+    prefix: "gr"
+    icon: "flame"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["text", "url"]
+    kind: url
+    template: "https://grok.com/?q={{encoded_text}}"
+
+  - id: obsidian-buerguo
+    name: "查《不贰过》"
+    description: "在面板内即时检索个人避坑条目，未命中可一键转 Google AI"
+    prefix: "bg"
+    icon: "book"
+    layer: L2
+    pinToSuperPanel: true
+    contexts: ["text", "url", "empty"]
+    kind: obsidian_buerguo
+
+  - id: obsidian-inbox
+    name: "收入 2A-META 资讯收件箱"
+    description: "Obsidian 开启走本机桥接，离线时支持直接安全追加至本地 Vault"
+    prefix: "in"
+    icon: "inbox"
+    layer: L2
+    pinToSuperPanel: true
+    contexts: ["text", "url"]
+    kind: obsidian_inbox
+
+  - id: obsidian-archive
+    name: "归档选中文件到 Obsidian"
+    description: "复制文件到 Vault 附件目录并自动复制双链到剪贴板"
+    prefix: "arc"
+    icon: "archive"
+    layer: L2
+    pinToSuperPanel: true
+    contexts: ["files"]
+    kind: obsidian_archive
+
+  - id: win-copy-path
+    name: "复制选中文件完整路径"
+    description: "将选中文件或文件夹的绝对路径复制到剪贴板"
+    prefix: "path"
+    icon: "copy"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["files"]
+    kind: win_system
+    systemAction: "copy_file_paths"
+
+  - id: win-open-terminal
+    name: "在选中目录打开终端"
+    description: "优先拉起 Windows Terminal，回退 PowerShell / CMD"
+    prefix: "term"
+    icon: "terminal"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["files", "empty", "window"]
+    kind: win_system
+    systemAction: "open_terminal"
+
+  - id: win-toggle-topmost
+    name: "置顶 / 取消置顶当前窗口"
+    description: "切换触发前前景窗口的 HWND_TOPMOST 置顶状态"
+    prefix: "top"
+    icon: "pin"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["empty", "window", "text", "url", "files", "image"]
+    kind: win_system
+    systemAction: "toggle_topmost"
+
+  - id: win-clean-clipboard
+    name: "洗净剪贴板纯文本"
+    description: "剥离富文本与 HTML 格式，仅保留干净 UTF-8 纯文本"
+    prefix: "clean"
+    icon: "eraser"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["text", "url", "empty", "window"]
+    kind: win_system
+    systemAction: "clean_clipboard_text"
+
+  - id: obsidian-cockpit-dashboard
+    name: "打开 LifeCopilot 驾驶舱"
+    description: "经本机桥接触发 Obsidian LifeCopilot 命令"
+    prefix: "cockpit"
+    icon: "compass"
+    layer: L2
+    pinToSuperPanel: false
+    contexts: ["empty", "window"]
+    kind: obsidian_cockpit
+    commandId: "life-cockpit:open-dashboard"
+
+  - id: color-pick-cursor
+    name: "复制游标像素色值"
+    description: "直接复制当前触发位置预探到的 HEX 色值（Wave 2 将支持放大镜取色）"
+    prefix: "col"
+    icon: "palette"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["empty", "window", "image", "color"]
+    kind: color_pick
+    extensionSlot: "wave2.color_pick"
+
+  - id: ocr-local-slot
+    name: "离线 OCR 提取文字"
+    description: "Wave 2 扩展槽：Win10 原生 Windows.Media.Ocr 离线识字"
+    prefix: "ocr"
+    icon: "scan"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["image", "files", "empty"]
+    kind: ocr_local
+    extensionSlot: "wave2.ocr_local"
+
+  - id: vlm-ask-slot
+    name: "AI 看图问答 / 公式转 Markdown"
+    description: "Wave 2 扩展槽：多模态 VLM 流式看图气泡"
+    prefix: "vlm"
+    icon: "eye"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["image", "files"]
+    kind: vlm_ask
+    extensionSlot: "wave2.vlm_ask"
+
+  - id: snip-pin-slot
+    name: "智能吸框截图并贴图"
+    description: "Wave 2 扩展槽：消费 UIA targetRect 智能吸框与屏幕贴图 Pin"
+    prefix: "snip"
+    icon: "scissors"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["empty", "window", "image"]
+    kind: snip_pin
+    extensionSlot: "wave2.snip_pin"
+
+  - id: qr-decode-slot
+    name: "离线二维码识别"
+    description: "Wave 2 扩展槽：离线解析图像或剪贴板二维码"
+    prefix: "qr"
+    icon: "qrcode"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["image", "files", "empty"]
+    kind: qr_decode
+    extensionSlot: "wave2.qr_decode"
+
+  - id: file-process-slot
+    name: "图片压缩 / 转 WebP / 多模态处理"
+    description: "Wave 2 扩展槽：本地文件格式转换与音视频/PDF 处理管线"
+    prefix: "fp"
+    icon: "sliders"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["files", "image"]
+    kind: file_process
+    extensionSlot: "wave2.file_process"
+"#;
+
+pub fn default_actions_config() -> ActionsConfig {
+    parse_and_validate_yaml(DEFAULT_ACTIONS_YAML)
+        .expect("built-in DEFAULT_ACTIONS_YAML must always be valid")
+}
+
+pub fn parse_and_validate_yaml(raw: &str) -> Result<ActionsConfig, ActionsError> {
+    let config: ActionsConfig = serde_yaml_ng::from_str(raw)?;
+    validate_config(&config)?;
+    Ok(config)
+}
+
+pub fn validate_config(config: &ActionsConfig) -> Result<(), ActionsError> {
+    if config.version == 0 {
+        return Err(ActionsError::Validation("version must be >= 1".into()));
+    }
+    if config.settings.long_right_click_ms < 80 || config.settings.long_right_click_ms > 3000 {
+        return Err(ActionsError::Validation(
+            "longRightClickMs must be between 80 and 3000".into(),
+        ));
+    }
+    if config.settings.long_right_click_move_tolerance_px < 0
+        || config.settings.long_right_click_move_tolerance_px > 200
+    {
+        return Err(ActionsError::Validation(
+            "longRightClickMoveTolerancePx must be between 0 and 200".into(),
+        ));
+    }
+    if config.settings.url_max_encoded_chars < 64 {
+        return Err(ActionsError::Validation(
+            "urlMaxEncodedChars must be >= 64".into(),
+        ));
+    }
+    if config.actions.is_empty() {
+        return Err(ActionsError::Validation(
+            "actions list must not be empty".into(),
+        ));
+    }
+
+    let mut seen_ids = HashSet::new();
+    for action in &config.actions {
+        if action.id.trim().is_empty() {
+            return Err(ActionsError::Validation(
+                "action id must not be empty".into(),
+            ));
+        }
+        if !seen_ids.insert(action.id.as_str()) {
+            return Err(ActionsError::Validation(format!(
+                "duplicate action id: {}",
+                action.id
+            )));
+        }
+        if action.name.trim().is_empty() {
+            return Err(ActionsError::Validation(format!(
+                "action {} has empty name",
+                action.id
+            )));
+        }
+        match action.kind {
+            ActionKind::Url => {
+                if action
+                    .template
+                    .as_deref()
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    return Err(ActionsError::Validation(format!(
+                        "url action {} requires non-empty template",
+                        action.id
+                    )));
+                }
+            }
+            ActionKind::UrlMulti => {
+                let valid = action
+                    .templates
+                    .as_ref()
+                    .map(|list| !list.is_empty() && list.iter().all(|s| !s.trim().is_empty()))
+                    .unwrap_or(false);
+                if !valid {
+                    return Err(ActionsError::Validation(format!(
+                        "url_multi action {} requires non-empty templates list",
+                        action.id
+                    )));
+                }
+            }
+            ActionKind::WinSystem => {
+                if action
+                    .system_action
+                    .as_deref()
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    return Err(ActionsError::Validation(format!(
+                        "win_system action {} requires systemAction",
+                        action.id
+                    )));
+                }
+            }
+            ActionKind::ObsidianCockpit
+                if action
+                    .command_id
+                    .as_deref()
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true) =>
+            {
+                return Err(ActionsError::Validation(format!(
+                    "obsidian_cockpit action {} requires commandId",
+                    action.id
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+/// Match actions against a context kind.
+/// If an action declares empty `contexts`, it matches every context.
+pub fn action_matches_context(action: &ActionItem, kind: ContextKind) -> bool {
+    action.contexts.is_empty() || action.contexts.contains(&kind)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefixMatch<'a> {
+    pub action: &'a ActionItem,
+    pub argument: String,
+}
+
+/// Parse prefix command syntax such as `ai rust tauri` or `bg git rebase`.
+pub fn match_prefix_command<'a>(config: &'a ActionsConfig, input: &str) -> Option<PrefixMatch<'a>> {
+    let trimmed = input.trim_start();
+    let (prefix_token, rest) = trimmed.split_once(char::is_whitespace)?;
+    let prefix_lower = prefix_token.to_ascii_lowercase();
+    let action = config.actions.iter().find(|a| {
+        a.prefix
+            .as_deref()
+            .map(|p| p.eq_ignore_ascii_case(&prefix_lower))
+            .unwrap_or(false)
+    })?;
+    Some(PrefixMatch {
+        action,
+        argument: rest.trim().to_string(),
+    })
+}
+
+/// Rank actions for a given context kind into the 3-tier funnel order:
+/// 1) Pinned + matching context
+/// 2) Matching context (non-Wave2-slot before Wave2-slot)
+/// 3) Optional query substring/prefix filter across all actions when user types
+pub fn filter_and_rank_actions<'a>(
+    config: &'a ActionsConfig,
+    kind: ContextKind,
+    query: &str,
+) -> Vec<&'a ActionItem> {
+    let q = query.trim().to_ascii_lowercase();
+    if !q.is_empty() {
+        if let Some(pm) = match_prefix_command(config, query) {
+            return vec![pm.action];
+        }
+    }
+
+    let mut matched: Vec<(&ActionItem, u8, usize)> = config
+        .actions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, action)| {
+            let ctx_ok = action_matches_context(action, kind);
+            if q.is_empty() {
+                if !ctx_ok {
+                    return None;
+                }
+                let tier = if action.pin_to_super_panel {
+                    0
+                } else if action.extension_slot.is_none() {
+                    1
+                } else {
+                    2
+                };
+                Some((action, tier, idx))
+            } else {
+                let prefix_hit = action
+                    .prefix
+                    .as_deref()
+                    .map(|p| p.to_ascii_lowercase().starts_with(&q))
+                    .unwrap_or(false);
+                let name_hit = action.name.to_ascii_lowercase().contains(&q);
+                let id_hit = action.id.to_ascii_lowercase().contains(&q);
+                let desc_hit = action
+                    .description
+                    .as_deref()
+                    .map(|d| d.to_ascii_lowercase().contains(&q))
+                    .unwrap_or(false);
+                if !(prefix_hit || name_hit || id_hit || desc_hit) {
+                    return None;
+                }
+                let tier = if prefix_hit {
+                    0
+                } else if ctx_ok && action.pin_to_super_panel {
+                    1
+                } else if ctx_ok {
+                    2
+                } else {
+                    3
+                };
+                Some((action, tier, idx))
+            }
+        })
+        .collect();
+
+    matched.sort_by_key(|(_, tier, idx)| (*tier, *idx));
+    matched.into_iter().map(|(a, _, _)| a).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn default_yaml_parses_and_contains_required_l1_l2_and_wave2_actions() {
+        let cfg = default_actions_config();
+        assert_eq!(cfg.version, 1);
+        assert_eq!(cfg.settings.long_right_click_ms, 260);
+        assert_eq!(cfg.settings.long_right_click_move_tolerance_px, 8);
+        assert_eq!(cfg.settings.url_max_encoded_chars, 1800);
+
+        let ids: HashSet<&str> = cfg.actions.iter().map(|a| a.id.as_str()).collect();
+        for required in [
+            "google-ai-search",
+            "google-web-udm14",
+            "perplexity-search",
+            "chatgpt-search",
+            "claude-search",
+            "grok-search",
+            "dual-ai-compare",
+            "win-toggle-topmost",
+            "win-clean-clipboard",
+            "win-copy-path",
+            "win-open-terminal",
+            "obsidian-inbox",
+            "obsidian-buerguo",
+            "obsidian-archive",
+            "obsidian-cockpit-dashboard",
+            "ocr-local-slot",
+            "vlm-ask-slot",
+            "snip-pin-slot",
+            "qr-decode-slot",
+            "color-pick-cursor",
+            "file-process-slot",
+        ] {
+            assert!(ids.contains(required), "missing required action {required}");
+        }
+    }
+
+    #[test]
+    fn prefix_dispatch_matches_ai_and_bg() {
+        let cfg = default_actions_config();
+        let m = match_prefix_command(&cfg, "ai Rust Tauri v2").unwrap();
+        assert_eq!(m.action.id, "google-ai-search");
+        assert_eq!(m.argument, "Rust Tauri v2");
+
+        let bg = match_prefix_command(&cfg, "BG 权限报错").unwrap();
+        assert_eq!(bg.action.id, "obsidian-buerguo");
+        assert_eq!(bg.argument, "权限报错");
+    }
+
+    #[test]
+    fn duplicate_ids_and_missing_templates_fail_validation() {
+        let bad = r#"
+version: 1
+actions:
+  - id: dup
+    name: A
+    layer: L1
+    kind: url
+    template: "https://example.com/?q={{encoded_text}}"
+  - id: dup
+    name: B
+    layer: L1
+    kind: url
+    template: "https://example.com/?q={{encoded_text}}"
+"#;
+        assert!(parse_and_validate_yaml(bad).is_err());
+
+        let missing_tpl = r#"
+version: 1
+actions:
+  - id: broken-url
+    name: Broken
+    layer: L1
+    kind: url
+"#;
+        assert!(parse_and_validate_yaml(missing_tpl).is_err());
+    }
+
+    #[test]
+    fn funnel_puts_pinned_actions_before_unpinned_for_text_context() {
+        let cfg = default_actions_config();
+        let ranked = filter_and_rank_actions(&cfg, ContextKind::Text, "");
+        assert!(!ranked.is_empty());
+        assert_eq!(ranked[0].id, "google-ai-search");
+        let first_unpinned = ranked.iter().position(|a| !a.pin_to_super_panel).unwrap();
+        let last_pinned = ranked.iter().rposition(|a| a.pin_to_super_panel).unwrap();
+        assert!(last_pinned < first_unpinned);
+    }
+
+    proptest! {
+        #[test]
+        fn default_config_yaml_roundtrip_is_lossless(
+            long_ms in 80u64..3000u64,
+            tol in 0i32..200i32,
+            max_chars in 64usize..8000usize,
+        ) {
+            let mut cfg = default_actions_config();
+            cfg.settings.long_right_click_ms = long_ms;
+            cfg.settings.long_right_click_move_tolerance_px = tol;
+            cfg.settings.url_max_encoded_chars = max_chars;
+            let yaml = serde_yaml_ng::to_string(&cfg).unwrap();
+            let parsed = parse_and_validate_yaml(&yaml).unwrap();
+            prop_assert_eq!(parsed, cfg);
+        }
+    }
+}

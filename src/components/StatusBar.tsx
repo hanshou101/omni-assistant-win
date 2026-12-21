@@ -1,0 +1,72 @@
+import type { BridgeStatusSummary, ContextMenuStatus, LocalSettings } from "../types/protocol";
+
+interface StatusBarProps {
+  bridgeStatus: BridgeStatusSummary;
+  contextMenuStatus: ContextMenuStatus;
+  theme: LocalSettings["theme"];
+  onProbeBridge: () => void;
+  onOpenActionsYaml: () => void;
+  onToggleContextMenu: () => void;
+  onCycleTheme: () => void;
+}
+
+const THEME_LABELS: Record<LocalSettings["theme"], string> = {
+  system: "主题: 跟随",
+  light: "主题: 浅色",
+  dark: "主题: 深色",
+};
+
+export function StatusBar({
+  bridgeStatus,
+  contextMenuStatus,
+  theme,
+  onProbeBridge,
+  onOpenActionsYaml,
+  onToggleContextMenu,
+  onCycleTheme,
+}: StatusBarProps) {
+  return (
+    <footer className="status-bar" data-testid="status-bar">
+      <button
+        type="button"
+        className={`bridge-pill ${bridgeStatus.connected ? "is-online" : "is-offline"}`}
+        onClick={onProbeBridge}
+        title={bridgeStatus.message ?? "点击重新探测 Obsidian 本地桥接"}
+      >
+        <span className="status-dot" aria-hidden="true" />
+        {bridgeStatus.connected
+          ? `Obsidian 已连接${bridgeStatus.vaultName ? ` · ${bridgeStatus.vaultName}` : ""}`
+          : "独立 L1 模式 · 重试桥接"}
+      </button>
+
+      <div className="status-tools">
+        <button
+          type="button"
+          className="status-btn"
+          onClick={onToggleContextMenu}
+          title={
+            contextMenuStatus.installed
+              ? "Win10 HKCU 右键菜单已安装，点击卸载"
+              : "免管理员安装 Win10 原生 HKCU 级联右键菜单"
+          }
+        >
+          {contextMenuStatus.installed ? "右键已装" : "装右键"}
+        </button>
+        <button
+          type="button"
+          className="status-btn"
+          onClick={onOpenActionsYaml}
+          title="用默认编辑器打开 actions.yaml（保存后自动热重载）"
+        >
+          actions.yaml
+        </button>
+        <button type="button" className="status-btn" onClick={onCycleTheme}>
+          {THEME_LABELS[theme]}
+        </button>
+        <span className="kbd-hints" aria-hidden="true">
+          ↑↓ · Enter · Tab · Esc
+        </span>
+      </div>
+    </footer>
+  );
+}
