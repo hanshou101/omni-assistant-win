@@ -12,6 +12,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -218,6 +219,14 @@ pub fn is_uac_or_elevated_foreground(hwnd_raw: isize, exe_name: &str, pid: u32) 
             Err(_) => true,
         }
     }
+}
+
+/// Returns true while the physical right mouse button is currently held down.
+/// Mirrors AHK's `GetKeyState("RButton", "P")` so we never switch the active foreground window
+/// mid-hold (which would cause default `CoordMode, Mouse, Window` drag-scroll scripts to compute
+/// a fake coordinate jump and fire `{wheeldown 15}` into the browser underneath).
+pub fn is_right_button_physically_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0 }
 }
 
 /// Fast, non-intrusive detection of running AutoHotkey v1/v2 scripts (via their standard hidden

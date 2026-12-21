@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::core::gesture::{GestureConfig, TriggerActivation};
+use crate::core::gesture::{GestureConfig, RadialHookEvent, TriggerActivation};
 use crate::core::ocr::OcrResultPayload;
 use crate::core::positioning::MonitorWorkArea;
 use crate::core::protocol::{ContextPayload, CursorPos, ScreenRect, TriggerSource};
@@ -59,6 +59,11 @@ impl MouseHookHandle {
         let _ = active;
     }
 
+    pub fn cancel_radial(&self) {
+        #[cfg(windows)]
+        self.inner.cancel_radial();
+    }
+
     pub fn is_raw_input_active(&self) -> bool {
         #[cfg(windows)]
         {
@@ -92,24 +97,39 @@ impl ClipboardMonitorHandle {
     }
 }
 
-pub fn start_mouse_hook<F, G>(
+pub fn start_mouse_hook<F, R, M, G>(
     config: GestureConfig,
     on_trigger: F,
+    on_radial: R,
+    on_radial_move: M,
     on_coexist_right_up: G,
 ) -> Result<MouseHookHandle, String>
 where
     F: Fn(TriggerActivation) + Send + 'static,
+    R: Fn(RadialHookEvent) + Send + 'static,
+    M: Fn(i32, i32, Option<usize>) + Send + 'static,
     G: Fn() + Send + Sync + 'static,
 {
     #[cfg(windows)]
     {
-        let inner =
-            windows::mouse_hook::WinMouseHook::start(config, on_trigger, on_coexist_right_up)?;
+        let inner = windows::mouse_hook::WinMouseHook::start(
+            config,
+            on_trigger,
+            on_radial,
+            on_radial_move,
+            on_coexist_right_up,
+        )?;
         Ok(MouseHookHandle { inner })
     }
     #[cfg(not(windows))]
     {
-        let _ = (config, on_trigger, on_coexist_right_up);
+        let _ = (
+            config,
+            on_trigger,
+            on_radial,
+            on_radial_move,
+            on_coexist_right_up,
+        );
         Ok(MouseHookHandle { _marker: () })
     }
 }
@@ -216,6 +236,17 @@ pub fn force_foreground_window(hwnd_raw: isize) {
     #[cfg(not(windows))]
     {
         let _ = hwnd_raw;
+    }
+}
+
+pub fn is_right_button_physically_down() -> bool {
+    #[cfg(windows)]
+    {
+        windows::foreground::is_right_button_physically_down()
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 

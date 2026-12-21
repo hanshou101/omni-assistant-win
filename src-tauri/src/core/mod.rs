@@ -10,6 +10,7 @@ pub mod paths;
 pub mod positioning;
 pub mod protocol;
 pub mod qr;
+pub mod radial;
 pub mod registry_spec;
 pub mod settings;
 pub mod snip;

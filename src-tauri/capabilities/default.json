@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for OmniAssistant super panel, snip overlay, eyedropper overlay, and pin windows",
-  "windows": ["super-panel", "snip-overlay", "eyedropper-overlay", "pin-*"],
+  "windows": ["super-panel", "radial-menu", "snip-overlay", "eyedropper-overlay", "pin-*"],
   "permissions": [
     "core:default",
     "core:window:allow-hide",

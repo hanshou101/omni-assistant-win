@@ -8,7 +8,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LCONTROL, VK_RCONTROL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_RCONTROL,
+};
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT,
     RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEMOUSE,
@@ -19,27 +21,34 @@ use windows::Win32::UI::WindowsAndMessaging::{
     UnhookWindowsHookEx, UnregisterClassW, HWND_MESSAGE, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
     LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, RI_MOUSE_HWHEEL, RI_MOUSE_RIGHT_BUTTON_DOWN,
     RI_MOUSE_RIGHT_BUTTON_UP, RI_MOUSE_WHEEL, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    WINDOW_STYLE, WM_APP, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
 };
 
 use crate::core::gesture::{
-    CtrlKeyEvent, DoubleTapCtrlMachine, GestureConfig, MouseEvent, MouseGestureMachine,
-    SideButtonTrigger, TriggerActivation,
+    CtrlKeyEvent, DoubleTapCtrlMachine, GestureConfig, LongRightClickMode, MiddleButtonMode,
+    MouseEvent, MouseGestureMachine, RadialHookEvent, SideButtonMode, SideButtonTrigger,
+    TriggerActivation,
 };
 use crate::core::protocol::{ScreenRect, TriggerSource};
 use crate::platform::windows::foreground;
 
 const RAW_INPUT_WND_CLASS: PCWSTR = w!("OmniAssistantRawInputSinkV1");
+const WM_OMNI_CANCEL_RADIAL: u32 = WM_APP + 42;
 
 struct SharedHookConfig {
     long_right_click_enabled: AtomicBool,
     long_right_click_ms: AtomicU64,
     move_tolerance_px: AtomicI32,
+    long_right_click_mode: AtomicU8,
     middle_click_enabled: AtomicBool,
+    middle_button_mode: AtomicU8,
     double_tap_ctrl_enabled: AtomicBool,
     side_button_trigger: AtomicU8,
+    side_button_mode: AtomicU8,
+    radial_deadzone_px: AtomicI32,
+    radial_hover_trigger_px: AtomicI32,
 }
 
 impl SharedHookConfig {
@@ -59,14 +68,63 @@ impl SharedHookConfig {
         }
     }
 
+    fn encode_lrc_mode(m: LongRightClickMode) -> u8 {
+        match m {
+            LongRightClickMode::RadialHoverExit => 0,
+            LongRightClickMode::Panel => 1,
+        }
+    }
+
+    fn decode_lrc_mode(v: u8) -> LongRightClickMode {
+        match v {
+            1 => LongRightClickMode::Panel,
+            _ => LongRightClickMode::RadialHoverExit,
+        }
+    }
+
+    fn encode_mid_mode(m: MiddleButtonMode) -> u8 {
+        match m {
+            MiddleButtonMode::RadialOrPanel => 0,
+            MiddleButtonMode::PanelOnly => 1,
+            MiddleButtonMode::RadialOnly => 2,
+        }
+    }
+
+    fn decode_mid_mode(v: u8) -> MiddleButtonMode {
+        match v {
+            1 => MiddleButtonMode::PanelOnly,
+            2 => MiddleButtonMode::RadialOnly,
+            _ => MiddleButtonMode::RadialOrPanel,
+        }
+    }
+
+    fn encode_side_mode(m: SideButtonMode) -> u8 {
+        match m {
+            SideButtonMode::Radial => 0,
+            SideButtonMode::Panel => 1,
+        }
+    }
+
+    fn decode_side_mode(v: u8) -> SideButtonMode {
+        match v {
+            1 => SideButtonMode::Panel,
+            _ => SideButtonMode::Radial,
+        }
+    }
+
     fn new(cfg: GestureConfig) -> Self {
         Self {
             long_right_click_enabled: AtomicBool::new(cfg.long_right_click_enabled),
             long_right_click_ms: AtomicU64::new(cfg.long_right_click_ms),
             move_tolerance_px: AtomicI32::new(cfg.move_tolerance_px),
+            long_right_click_mode: AtomicU8::new(Self::encode_lrc_mode(cfg.long_right_click_mode)),
             middle_click_enabled: AtomicBool::new(cfg.middle_click_enabled),
+            middle_button_mode: AtomicU8::new(Self::encode_mid_mode(cfg.middle_button_mode)),
             double_tap_ctrl_enabled: AtomicBool::new(cfg.double_tap_ctrl_enabled),
             side_button_trigger: AtomicU8::new(Self::encode_side(cfg.side_button_trigger)),
+            side_button_mode: AtomicU8::new(Self::encode_side_mode(cfg.side_button_mode)),
+            radial_deadzone_px: AtomicI32::new(cfg.radial_deadzone_px),
+            radial_hover_trigger_px: AtomicI32::new(cfg.radial_hover_trigger_px),
         }
     }
 
@@ -75,11 +133,20 @@ impl SharedHookConfig {
             long_right_click_enabled: self.long_right_click_enabled.load(Ordering::Relaxed),
             long_right_click_ms: self.long_right_click_ms.load(Ordering::Relaxed),
             move_tolerance_px: self.move_tolerance_px.load(Ordering::Relaxed),
+            long_right_click_mode: Self::decode_lrc_mode(
+                self.long_right_click_mode.load(Ordering::Relaxed),
+            ),
             middle_click_enabled: self.middle_click_enabled.load(Ordering::Relaxed),
+            middle_button_mode: Self::decode_mid_mode(
+                self.middle_button_mode.load(Ordering::Relaxed),
+            ),
             double_tap_ctrl_enabled: self.double_tap_ctrl_enabled.load(Ordering::Relaxed),
             side_button_trigger: Self::decode_side(
                 self.side_button_trigger.load(Ordering::Relaxed),
             ),
+            side_button_mode: Self::decode_side_mode(self.side_button_mode.load(Ordering::Relaxed)),
+            radial_deadzone_px: self.radial_deadzone_px.load(Ordering::Relaxed),
+            radial_hover_trigger_px: self.radial_hover_trigger_px.load(Ordering::Relaxed),
         }
     }
 
@@ -90,20 +157,33 @@ impl SharedHookConfig {
             .store(cfg.long_right_click_ms, Ordering::Relaxed);
         self.move_tolerance_px
             .store(cfg.move_tolerance_px, Ordering::Relaxed);
+        self.long_right_click_mode.store(
+            Self::encode_lrc_mode(cfg.long_right_click_mode),
+            Ordering::Relaxed,
+        );
         self.middle_click_enabled
             .store(cfg.middle_click_enabled, Ordering::Relaxed);
+        self.middle_button_mode.store(
+            Self::encode_mid_mode(cfg.middle_button_mode),
+            Ordering::Relaxed,
+        );
         self.double_tap_ctrl_enabled
             .store(cfg.double_tap_ctrl_enabled, Ordering::Relaxed);
         self.side_button_trigger.store(
             Self::encode_side(cfg.side_button_trigger),
             Ordering::Relaxed,
         );
+        self.side_button_mode.store(
+            Self::encode_side_mode(cfg.side_button_mode),
+            Ordering::Relaxed,
+        );
+        self.radial_deadzone_px
+            .store(cfg.radial_deadzone_px, Ordering::Relaxed);
+        self.radial_hover_trigger_px
+            .store(cfg.radial_hover_trigger_px, Ordering::Relaxed);
     }
 }
 
-/// Lock-free atomic bounds of OmniAssistant's own visible windows so WH_MOUSE_LL and WM_INPUT
-/// decide in nanoseconds whether the cursor is inside our own UI (never blocking or calling
-/// Win32 window-query APIs).
 struct SharedOwnUiGuard {
     panel_visible: AtomicBool,
     overlay_active: AtomicBool,
@@ -169,9 +249,12 @@ struct HookThreadState {
     own_ui: Arc<SharedOwnUiGuard>,
     ahk_detected: Arc<AtomicBool>,
     trigger_tx: mpsc::SyncSender<TriggerActivation>,
+    radial_lifecycle_tx: mpsc::SyncSender<RadialHookEvent>,
+    radial_move_tx: mpsc::SyncSender<(i32, i32, Option<usize>)>,
     on_coexist_right_up: Arc<dyn Fn() + Send + Sync>,
     start_instant: Instant,
     active_timer_id: usize,
+    last_move_emit_ms: u64,
 }
 
 impl HookThreadState {
@@ -201,7 +284,7 @@ impl HookThreadState {
                     let _ = KillTimer(None, self.active_timer_id);
                 }
             }
-            let clamped = ms.clamp(50, 5000) as u32;
+            let clamped = ms.clamp(40, 5000) as u32;
             let new_id = unsafe { SetTimer(None, 0, clamped, None) };
             self.active_timer_id = new_id;
         }
@@ -209,9 +292,27 @@ impl HookThreadState {
 
     fn dispatch_decision(&mut self, decision: crate::core::gesture::GestureDecision) -> bool {
         TRACKING_MOTION.store(self.machine.is_tracking_motion(), Ordering::Relaxed);
+        RADIAL_ACTIVE.store(self.machine.is_radial_active(), Ordering::Relaxed);
+        INSPECT_WHEEL.store(self.machine.should_inspect_wheel(), Ordering::Relaxed);
+
         self.apply_timer_actions(decision.arm_timer_ms, decision.cancel_timer);
         if decision.post_coexist_right_up_shield {
             (self.on_coexist_right_up)();
+        }
+        if let Some(radial_ev) = decision.radial {
+            match radial_ev {
+                RadialHookEvent::Moved { dx, dy, sector } => {
+                    // Coalesce high-polling mouse updates to ~120fps max so UI stays buttery smooth
+                    let now = self.now_ms();
+                    if now.saturating_sub(self.last_move_emit_ms) >= 8 {
+                        self.last_move_emit_ms = now;
+                        let _ = self.radial_move_tx.try_send((dx, dy, sector));
+                    }
+                }
+                lifecycle_ev => {
+                    let _ = self.radial_lifecycle_tx.try_send(lifecycle_ev);
+                }
+            }
         }
         if let Some(act) = decision.trigger {
             let _ = self.trigger_tx.try_send(act);
@@ -221,18 +322,13 @@ impl HookThreadState {
 }
 
 static TRACKING_MOTION: AtomicBool = AtomicBool::new(false);
+static RADIAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static INSPECT_WHEEL: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HOOK_STATE: RefCell<Option<HookThreadState>> = const { RefCell::new(None) };
 }
 
-/// Dedicated OS thread hosting:
-/// 1. Hidden message-only Raw Input sink (`RIDEV_INPUTSINK` on `HWND_MESSAGE`) — observes physical
-///    right-button down/up & raw hardware deltas even when an upstream `WH_MOUSE_LL` hook (like an
-///    AHK right-drag-scroll script) swallows `WM_RBUTTONDOWN`, enabling zero-edit coexistence!
-/// 2. `WH_MOUSE_LL` low-level mouse hook — handles standard clicks, cancels on injected wheel
-///    events, and swallows AHK's trailing fallback `Send {RButton}` after long-press triggers.
-/// 3. Optional non-swallowing `WH_KEYBOARD_LL` observer (opt-in double-tap Ctrl).
 pub struct WinMouseHook {
     thread_id: Arc<AtomicU32>,
     shared_cfg: Arc<SharedHookConfig>,
@@ -242,13 +338,17 @@ pub struct WinMouseHook {
 }
 
 impl WinMouseHook {
-    pub fn start<F, G>(
+    pub fn start<F, R, M, G>(
         config: GestureConfig,
         on_trigger: F,
+        on_radial: R,
+        on_radial_move: M,
         on_coexist_right_up: G,
     ) -> Result<Self, String>
     where
         F: Fn(TriggerActivation) + Send + 'static,
+        R: Fn(RadialHookEvent) + Send + 'static,
+        M: Fn(i32, i32, Option<usize>) + Send + 'static,
         G: Fn() + Send + Sync + 'static,
     {
         let shared_cfg = Arc::new(SharedHookConfig::new(config));
@@ -258,10 +358,11 @@ impl WinMouseHook {
         let ahk_detected = Arc::new(AtomicBool::new(foreground::is_autohotkey_running()));
         let ahk_watcher_stop = Arc::new(AtomicBool::new(false));
         let (trigger_tx, trigger_rx) = mpsc::sync_channel::<TriggerActivation>(16);
+        let (radial_lifecycle_tx, radial_lifecycle_rx) = mpsc::sync_channel::<RadialHookEvent>(32);
+        let (radial_move_tx, radial_move_rx) = mpsc::sync_channel::<(i32, i32, Option<usize>)>(4);
         let on_coexist_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(on_coexist_right_up);
 
-        // Lightweight background AHK observer (every 5s) so coexistence activates immediately even
-        // when AutoHotkey starts AFTER OmniAssistant — zero Win32 calls inside WH_MOUSE_LL!
+        // Background AHK observer (every 5s)
         let ahk_flag_bg = Arc::clone(&ahk_detected);
         let ahk_stop_bg = Arc::clone(&ahk_watcher_stop);
         let _ = std::thread::Builder::new()
@@ -278,7 +379,7 @@ impl WinMouseHook {
                 }
             });
 
-        // Separate worker thread runs heavy UIA/COM/Clipboard probes — NEVER inside WH_MOUSE_LL!
+        // Worker thread 1: Super Panel context capture & show
         std::thread::Builder::new()
             .name("omni-trigger-worker".to_string())
             .spawn(move || {
@@ -287,6 +388,27 @@ impl WinMouseHook {
                 }
             })
             .map_err(|e| format!("failed to spawn trigger worker thread: {e}"))?;
+
+        // Worker thread 2: Ordered radial lifecycle (Started -> ReleaseArmed -> Committed / Cancelled)
+        // Guarantees 60ms blind flicks ALWAYS complete Started's context capture before Committed runs!
+        std::thread::Builder::new()
+            .name("omni-radial-worker".to_string())
+            .spawn(move || {
+                while let Ok(ev) = radial_lifecycle_rx.recv() {
+                    on_radial(ev);
+                }
+            })
+            .map_err(|e| format!("failed to spawn radial worker thread: {e}"))?;
+
+        // Worker thread 3: Lightweight live cursor vector stream for 60fps SVG highlight
+        std::thread::Builder::new()
+            .name("omni-radial-move-worker".to_string())
+            .spawn(move || {
+                while let Ok((dx, dy, sector)) = radial_move_rx.recv() {
+                    on_radial_move(dx, dy, sector);
+                }
+            })
+            .map_err(|e| format!("failed to spawn radial move worker thread: {e}"))?;
 
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
         let cfg_clone = Arc::clone(&shared_cfg);
@@ -308,6 +430,8 @@ impl WinMouseHook {
                 }
 
                 TRACKING_MOTION.store(false, Ordering::Relaxed);
+                RADIAL_ACTIVE.store(false, Ordering::Relaxed);
+                INSPECT_WHEEL.store(false, Ordering::Relaxed);
                 HOOK_STATE.with(|slot| {
                     *slot.borrow_mut() = Some(HookThreadState {
                         machine,
@@ -316,13 +440,15 @@ impl WinMouseHook {
                         own_ui: own_ui_clone,
                         ahk_detected: ahk_clone,
                         trigger_tx,
+                        radial_lifecycle_tx,
+                        radial_move_tx,
                         on_coexist_right_up: on_coexist_arc,
                         start_instant: Instant::now(),
                         active_timer_id: 0,
+                        last_move_emit_ms: 0,
                     });
                 });
 
-                // 1. Register hidden message-only Raw Input window for zero-edit AHK coexistence
                 let raw_sink = unsafe { create_raw_input_sink_window() };
                 if raw_sink.is_some() {
                     raw_active_clone.store(true, Ordering::SeqCst);
@@ -335,7 +461,6 @@ impl WinMouseHook {
                     );
                 }
 
-                // 2. Install WH_MOUSE_LL low-level mouse hook
                 let mouse_hook = match unsafe {
                     SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), None, 0)
                 } {
@@ -353,7 +478,6 @@ impl WinMouseHook {
                     }
                 };
 
-                // 3. Optional non-swallowing keyboard observer (opt-in Double-Tap Ctrl)
                 let kbd_hook = unsafe {
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0).ok()
                 };
@@ -376,6 +500,16 @@ impl WinMouseHook {
                                     );
                                     let _ = state.dispatch_decision(decision);
                                 }
+                            }
+                        });
+                    } else if msg.message == WM_OMNI_CANCEL_RADIAL {
+                        HOOK_STATE.with(|slot| {
+                            if let Some(state) = slot.borrow_mut().as_mut() {
+                                state.machine.cancel_hover_radial();
+                                TRACKING_MOTION
+                                    .store(state.machine.is_tracking_motion(), Ordering::Relaxed);
+                                RADIAL_ACTIVE
+                                    .store(state.machine.is_radial_active(), Ordering::Relaxed);
                             }
                         });
                     }
@@ -401,6 +535,8 @@ impl WinMouseHook {
                 }
                 raw_active_clone.store(false, Ordering::SeqCst);
                 TRACKING_MOTION.store(false, Ordering::Relaxed);
+                RADIAL_ACTIVE.store(false, Ordering::Relaxed);
+                INSPECT_WHEEL.store(false, Ordering::Relaxed);
                 HOOK_STATE.with(|slot| {
                     *slot.borrow_mut() = None;
                 });
@@ -430,6 +566,15 @@ impl WinMouseHook {
 
     pub fn set_overlay_active(&self, active: bool) {
         self.own_ui.set_overlay_active(active);
+    }
+
+    pub fn cancel_radial(&self) {
+        let tid = self.thread_id.load(Ordering::SeqCst);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_OMNI_CANCEL_RADIAL, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 
     pub fn is_raw_input_active(&self) -> bool {
@@ -479,8 +624,8 @@ unsafe fn create_raw_input_sink_window() -> Option<(HWND, HINSTANCE)> {
     }
 
     let rid = [RAWINPUTDEVICE {
-        usUsagePage: 0x01, // HID_USAGE_PAGE_GENERIC
-        usUsage: 0x02,     // HID_USAGE_GENERIC_MOUSE
+        usUsagePage: 0x01,
+        usUsage: 0x02,
         dwFlags: RIDEV_INPUTSINK,
         hwndTarget: hwnd,
     }];
@@ -491,8 +636,6 @@ unsafe fn create_raw_input_sink_window() -> Option<(HWND, HINSTANCE)> {
     Some((hwnd, hinst))
 }
 
-/// Window proc for the hidden `HWND_MESSAGE` Raw Input sink.
-/// Runs on the same thread as `WH_MOUSE_LL`, sharing `HOOK_STATE` with zero locks.
 unsafe extern "system" fn raw_input_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -509,8 +652,6 @@ unsafe extern "system" fn raw_input_wnd_proc(
             &mut size,
             std::mem::size_of::<RAWINPUTHEADER>() as u32,
         );
-        // Ignore software-synthesized packets (`hDevice == NULL`, e.g. from SendInput) so AHK's
-        // fallback `Send {RButton}` is never mistaken for a physical hardware right-button hold!
         if res != u32::MAX
             && res > 0
             && raw.header.dwType == RIM_TYPEMOUSE.0
@@ -594,11 +735,6 @@ unsafe extern "system" fn raw_input_wnd_proc(
     DefWindowProcW(hwnd, msg, w_param, l_param)
 }
 
-/// Low-level mouse hook callback.
-/// Microsecond O(1) non-blocking execution: fast-paths idle WM_MOUSEMOVE, respects OwnUiGuard so
-/// mouse actions inside our Super Panel never self-trigger or conflict with scrolling, cancels
-/// long-press on AHK-injected wheel scrolls, and cleanly swallows trailing fallback injected
-/// right-clicks after a coexistence-mode long-press trigger.
 unsafe extern "system" fn low_level_mouse_proc(
     n_code: i32,
     w_param: WPARAM,
@@ -610,52 +746,86 @@ unsafe extern "system" fn low_level_mouse_proc(
 
     let msg_id = w_param.0 as u32;
 
-    // Ultra-fast path for idle WM_MOUSEMOVE (99.9% of mouse events on high-polling mice)
+    // Ultra-fast path for idle WM_MOUSEMOVE
     if msg_id == WM_MOUSEMOVE && !TRACKING_MOTION.load(Ordering::Relaxed) {
         return CallNextHookEx(None, n_code, w_param, l_param);
     }
 
-    // Wheel events (including AHK-injected drag-scroll wheels) cancel any active right-hold
-    // immediately AND invalidate any in-progress Ctrl tap. Never swallowed!
+    // Wheel events:
+    // - Pre-threshold right-hold -> cancels long-press and passes 100% through to AHK!
+    // - Post-trigger (`LongTriggered` + 450ms post-release) -> actively swallows `LLMHF_INJECTED`
+    //   wheel events so AHK's drag-scroll loop never jumps Chrome down a page when lifting RButton!
     if matches!(msg_id, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
         let info = &*(l_param.0 as *const MSLLHOOKSTRUCT);
         let injected = (info.flags & LLMHF_INJECTED) != 0;
-        let tracking = TRACKING_MOTION.load(Ordering::Relaxed);
-        HOOK_STATE.with(|slot| {
-            if let Ok(mut guard) = slot.try_borrow_mut() {
-                if let Some(state) = guard.as_mut() {
-                    let now_ms = state.now_ms();
-                    if tracking {
-                        let d = state
-                            .machine
-                            .handle_with_guard(MouseEvent::Wheel { now_ms, injected }, false);
-                        let _ = state.dispatch_decision(d);
-                    }
-                    if state.ctrl_machine.is_enabled() {
-                        let _ = state
-                            .ctrl_machine
-                            .handle(CtrlKeyEvent::OtherInput { now_ms });
-                    }
-                }
+        let inspect =
+            INSPECT_WHEEL.load(Ordering::Relaxed) || TRACKING_MOTION.load(Ordering::Relaxed);
+        let swallow = HOOK_STATE.with(|slot| {
+            let Ok(mut guard) = slot.try_borrow_mut() else {
+                return false;
+            };
+            let Some(state) = guard.as_mut() else {
+                return false;
+            };
+            let now_ms = state.now_ms();
+            if state.ctrl_machine.is_enabled() {
+                let _ = state
+                    .ctrl_machine
+                    .handle(CtrlKeyEvent::OtherInput { now_ms });
             }
+            if inspect {
+                let d = state
+                    .machine
+                    .handle_with_guard(MouseEvent::Wheel { now_ms, injected }, false);
+                return state.dispatch_decision(d);
+            }
+            false
         });
-        return CallNextHookEx(None, n_code, w_param, l_param);
+        return if swallow {
+            LRESULT(1)
+        } else {
+            CallNextHookEx(None, n_code, w_param, l_param)
+        };
     }
 
     if msg_id == WM_LBUTTONDOWN {
-        HOOK_STATE.with(|slot| {
-            if let Ok(mut guard) = slot.try_borrow_mut() {
-                if let Some(state) = guard.as_mut() {
-                    if state.ctrl_machine.is_enabled() {
-                        let now_ms = state.now_ms();
-                        let _ = state
-                            .ctrl_machine
-                            .handle(CtrlKeyEvent::OtherInput { now_ms });
-                    }
-                }
+        let info = &*(l_param.0 as *const MSLLHOOKSTRUCT);
+        let x = info.pt.x;
+        let y = info.pt.y;
+        let injected = (info.flags & LLMHF_INJECTED) != 0;
+        let radial_on = RADIAL_ACTIVE.load(Ordering::Relaxed);
+        let swallow = HOOK_STATE.with(|slot| {
+            let Ok(mut guard) = slot.try_borrow_mut() else {
+                return false;
+            };
+            let Some(state) = guard.as_mut() else {
+                return false;
+            };
+            let now_ms = state.now_ms();
+            if state.ctrl_machine.is_enabled() {
+                let _ = state
+                    .ctrl_machine
+                    .handle(CtrlKeyEvent::OtherInput { now_ms });
             }
+            if radial_on {
+                let d = state.machine.handle_with_guard(
+                    MouseEvent::LeftDown {
+                        x,
+                        y,
+                        now_ms,
+                        injected,
+                    },
+                    false,
+                );
+                return state.dispatch_decision(d);
+            }
+            false
         });
-        return CallNextHookEx(None, n_code, w_param, l_param);
+        return if swallow {
+            LRESULT(1)
+        } else {
+            CallNextHookEx(None, n_code, w_param, l_param)
+        };
     }
 
     if !matches!(
@@ -751,8 +921,6 @@ unsafe extern "system" fn low_level_mouse_proc(
     }
 }
 
-/// Read-only, non-swallowing keyboard hook observer for opt-in Double-Tap Ctrl.
-/// ALWAYS delegates to `CallNextHookEx` so it can never block or break any app, IME, or AHK hotkey.
 unsafe extern "system" fn low_level_keyboard_proc(
     n_code: i32,
     w_param: WPARAM,
@@ -766,6 +934,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let is_ctrl = vk == VK_LCONTROL.0 as u32
                 || vk == VK_RCONTROL.0 as u32
                 || vk == VK_CONTROL.0 as u32;
+            let is_esc = vk == VK_ESCAPE.0 as u32;
             let is_down = matches!(msg_id, WM_KEYDOWN | WM_SYSKEYDOWN);
             let injected = info.flags.contains(LLKHF_INJECTED);
 
@@ -776,13 +945,19 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 let Some(state) = guard.as_mut() else {
                     return;
                 };
+                let now_ms = state.now_ms();
+                if is_esc && is_down && RADIAL_ACTIVE.load(Ordering::Relaxed) {
+                    let d = state
+                        .machine
+                        .handle_with_guard(MouseEvent::EscapePressed { now_ms }, false);
+                    let _ = state.dispatch_decision(d);
+                }
                 if is_ctrl && is_down {
                     state.sync_config();
                 }
                 if !state.ctrl_machine.is_enabled() {
                     return;
                 }
-                let now_ms = state.now_ms();
                 let ev = if is_ctrl {
                     if is_down {
                         CtrlKeyEvent::CtrlDown { now_ms, injected }

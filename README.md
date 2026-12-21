@@ -2,7 +2,20 @@
 
 基于 **Rust + Tauri v2 + React/TypeScript/Vite** 构建的 Windows 原生桌面超级面板与多模态效率引擎，灵感源自 uTools / Quicker / Snipaste，支持 Obsidian 关闭时 100% 独立秒开与 Obsidian 开启时零切窗双向联动。
 
-## 核心特性（Wave 1 + Wave 2 全量交付）
+## 核心特性（v0.2.0 极速交互 + Wave 1/2 全量能力）
+
+### v0.2.0 极速交互引擎（方案 A+B ＋ AHK 零滚屏共存）
+- **方案 A · 8 方向轮盘盲操（Marking Menu / Quicker & Kando 风格）**：
+  - **鼠标中键 / 侧键（0ms 盲操）**：默认 `middleButtonMode: "radial_or_panel"`，按住中键往 8 方向甩出 ≥26px 松手即 0ms 盲操发射；原地短按（<26px）弹出方案 B 紧凑面板。
+  - **长按右键（零改 AHK 脚本 · 轻滑触边即发）**：默认 `longRightClickMode: "radial_hover_exit"`，长按右键满 260ms 以游标为圆心弹出透明 8 方向轮盘，中心提示「松开右键」锁定扇区防误触；原地松开右键让 AHK 干净退出后切「轻滑触发」，手腕轻推越过 58px 虚线环免点左键自动发射。
+  - **混合锚定盘面**：默认 `radialContextMode: "hybrid_anchored"`（`↖` 固定展开全量搜索面板，其余 7 方位按选中文字 / 图片 / 文件 / 空白上下文自动适配；亦可切换全局固定或 4 套独立盘面，支持 `actions.yaml` 自定义 `radialSlots`）。
+- **方案 B · 「指针即首项」零距离紧凑面板（0px 位移）**：
+  - 默认 `panelLayout: "compact_cursor_anchor"`，鼠标触发面板时隐藏顶部冗余 Chrome，将第 1 推荐项中心精准对齐当前游标（0px 移动即可原地左键或左手 `Space` / `1–6` 秒发）；靠近屏幕底边自动向上翻转并将列表倒序，使第 1 项依然正对指针。
+  - 支持鼠标滚轮上下切换选中项，直接键入任意字符自动平滑展开为 620×540 完整搜索面板。
+- **彻底修复「选字后长按右键弹出面板时网页误向下滚一大屏」**：
+  - 根因定位：部分 AHK 右键拖拽滚轮脚本使用默认的活动窗口相对坐标（`CoordMode, Mouse, Window`），在右键按住未松时切换前台窗口会造成坐标突变并触发单次大幅 `{wheeldown}` 注入。
+  - `v0.2.0` 实施三层防护：① 长按右键弹窗期间采用 `SW_SHOWNOACTIVATE` + `WS_EX_NOACTIVATE` 零抢焦点展示（轮盘全程不抢焦点、经典面板延后至物理松开右键 + 24ms 后再聚焦，使 AHK 坐标系零跳变）；② `WH_MOUSE_LL` 钩子层在长按触发期 + 松手后 450ms 内仅吞噬 `LLMHF_INJECTED` 注入滚轮（不影响正常右键拖拽滚屏与物理滚轮）；③ 轮盘与零距离面板直接落于游标正下方吸收残留滚轮。**全程零修改用户任何 AHK 代码**。
+- **100% 保留 v0.1.4 老方式**：设置页（`⚙ 更新与插件`）与托盘右键菜单均支持一键切回经典直接弹面板与完整大面板。
 
 ### 原生触发与系统内核（Wave 1）
 - **低开销托盘常驻与 WebView2 内存降载**：关闭窗口自动隐藏至系统托盘；隐藏超过 60 秒主动调用 `ICoreWebView2_19::SetMemoryUsageTargetLevel(Low)`，唤起前切回 `Normal`。

@@ -68,9 +68,10 @@ export function SetupUpdatePanel({
       .discoverObsidianVaults()
       .then((list) => {
         if (!active) return;
-        setVaults(list);
-        if (!vaultPathInput && list.length > 0) {
-          setVaultPathInput(list[0].path);
+        const safeList = Array.isArray(list) ? list : [];
+        setVaults(safeList);
+        if (!vaultPathInput && safeList.length > 0) {
+          setVaultPathInput(safeList[0].path);
         }
       })
       .catch(() => {})
@@ -393,10 +394,10 @@ export function SetupUpdatePanel({
         </div>
       </div>
 
-      {/* 3. Triggers & AHK Zero-Edit Coexistence */}
-      <div className="setup-card">
+      {/* 3. v0.2.0 Interaction Modes (Scheme A + B, with 1-click Classic Fallback) */}
+      <div className="setup-card" data-testid="setup-interaction-card">
         <div className="setup-card-title">
-          <span>🖱️ 触发手势与 AHK 免改脚本共存</span>
+          <span>🎯 交互方式与 8 方向轮盘（方案 A+B，可随时切回老方式）</span>
           <span className="pill">
             {rawInputActive ? "Raw Input 旁路已就绪" : "WH_MOUSE_LL 模式"}
             {ahkDetected ? " · 已检测到 AHK" : ""}
@@ -404,10 +405,159 @@ export function SetupUpdatePanel({
         </div>
 
         <p className="setup-hint">
-          已通过 Windows Raw Input（硬件旁路）＋ 注入右键抑制与你的 AHK 右键拖动滚轮脚本原生共存：
-          <strong>右键拖动继续归 AHK 滚轮，原地长按右键 ≥{s.longRightClickMs}ms 唤起万能助手，短按右键仍开原生菜单</strong>
-          （无需修改任何 AHK 代码）。
+          默认启用 <strong>方案 A（8 方向轮盘盲操）＋ 方案 B（指针即首项·0px 紧凑面板）</strong>，同时已于钩子与窗口双层拦截
+          AHK 长按右键后残留的注入滚轮（解决网页选字长按右键后误向下滚屏问题），无需修改任何 AHK 代码。
         </p>
+
+        <div className="setup-form-grid">
+          <div className="setup-source-row">
+            <label className="setup-field setup-field-grow">
+              <span>鼠标中键交互方式</span>
+              <select
+                data-testid="select-middle-mode"
+                value={s.middleButtonMode ?? "radial_or_panel"}
+                onChange={(e) =>
+                  void handleTriggerToggle(
+                    { middleButtonMode: e.target.value },
+                    "已更新鼠标中键交互模式",
+                  )
+                }
+              >
+                <option value="radial_or_panel">按住甩轮盘 / 原地短按开面板（推荐）</option>
+                <option value="panel_only">仅单击弹出面板（v0.1.4 老方式）</option>
+                <option value="radial_only">仅按住甩动 8 方向轮盘</option>
+              </select>
+            </label>
+
+            <label className="setup-field setup-field-grow">
+              <span>长按右键交互方式（零改 AHK 共存）</span>
+              <select
+                data-testid="select-long-right-mode"
+                value={s.longRightClickMode ?? "radial_hover_exit"}
+                onChange={(e) =>
+                  void handleTriggerToggle(
+                    { longRightClickMode: e.target.value },
+                    "已更新长按右键交互模式",
+                  )
+                }
+              >
+                <option value="radial_hover_exit">8 方向轮盘 → 松开右键轻滑即发（推荐）</option>
+                <option value="panel">直接弹出面板（v0.1.4 老方式）</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="setup-source-row">
+            <label className="setup-field setup-field-grow">
+              <span>面板弹出样式</span>
+              <select
+                data-testid="select-panel-layout"
+                value={s.panelLayout ?? "compact_cursor_anchor"}
+                onChange={(e) =>
+                  void handleTriggerToggle(
+                    { panelLayout: e.target.value },
+                    "已更新面板弹出样式",
+                  )
+                }
+              >
+                <option value="compact_cursor_anchor">指针即首项 · 0px 紧凑面板（推荐）</option>
+                <option value="classic_full">经典完整大面板（v0.1.4 老样式）</option>
+              </select>
+            </label>
+
+            <label className="setup-field setup-field-grow">
+              <span>8 方向轮盘盘面策略</span>
+              <select
+                data-testid="select-radial-context-mode"
+                value={s.radialContextMode ?? "hybrid_anchored"}
+                onChange={(e) =>
+                  void handleTriggerToggle(
+                    { radialContextMode: e.target.value },
+                    "已更新 8 方向轮盘盘面策略",
+                  )
+                }
+              >
+                <option value="hybrid_anchored">混合锚定（↖全量固定，其余按上下文）</option>
+                <option value="fixed_global">全局固定 8 方位（纯肌肉记忆）</option>
+                <option value="full_context_profiles">按上下文 4 套独立盘面（文/图/文件/空）</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="setup-source-row">
+            <label className="setup-field">
+              <span>鼠标侧键绑定</span>
+              <select
+                data-testid="select-side-button"
+                value={s.sideButtonTrigger ?? "none"}
+                onChange={(e) =>
+                  void handleTriggerToggle(
+                    { sideButtonTrigger: e.target.value },
+                    "已更新鼠标侧键绑定",
+                  )
+                }
+              >
+                <option value="none">关闭侧键</option>
+                <option value="xbutton1">侧键 1 (返回键)</option>
+                <option value="xbutton2">侧键 2 (前进键)</option>
+              </select>
+            </label>
+            <label className="setup-field">
+              <span>侧键交互方式</span>
+              <select
+                data-testid="select-side-button-mode"
+                value={s.sideButtonMode ?? "radial"}
+                onChange={(e) =>
+                  void handleTriggerToggle(
+                    { sideButtonMode: e.target.value },
+                    "已更新侧键交互方式",
+                  )
+                }
+              >
+                <option value="radial">按住甩动 8 方向轮盘</option>
+                <option value="panel">单击弹出面板</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div className="setup-btn-row">
+          <button
+            type="button"
+            className="btn-secondary"
+            data-testid="btn-preset-v020"
+            onClick={() =>
+              void handleTriggerToggle(
+                {
+                  middleButtonMode: "radial_or_panel",
+                  longRightClickMode: "radial_hover_exit",
+                  panelLayout: "compact_cursor_anchor",
+                  radialContextMode: "hybrid_anchored",
+                },
+                "已恢复 v0.2.0 推荐交互（8 方向轮盘 + 指针即首项面板）",
+              )
+            }
+          >
+            ✨ 恢复 v0.2.0 推荐方案 (A+B)
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            data-testid="btn-preset-classic"
+            onClick={() =>
+              void handleTriggerToggle(
+                {
+                  middleButtonMode: "panel_only",
+                  longRightClickMode: "panel",
+                  panelLayout: "classic_full",
+                },
+                "已切回 v0.1.4 经典中键/长按右键大面板老方式",
+              )
+            }
+          >
+            ↩ 切回 v0.1.4 老方式
+          </button>
+        </div>
 
         <div className="setup-checks">
           <label className="setup-check">

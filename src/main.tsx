@@ -4,6 +4,7 @@ import App from "./App";
 import "./App.css";
 import { EyedropperOverlay } from "./components/EyedropperOverlay";
 import { PinWindow } from "./components/PinWindow";
+import { RadialMenu } from "./components/RadialMenu";
 import { SnipOverlay } from "./components/SnipOverlay";
 
 declare global {
@@ -18,6 +19,9 @@ function resolveRootView(): React.ReactElement {
   const hash = window.location.hash.replace(/^#/, "");
   const view = window.__OMNI_VIEW__ ?? params.get("view") ?? hash.split("/")[0] ?? "super-panel";
 
+  if (view === "radial-menu") {
+    return <RadialMenu />;
+  }
   if (view === "snip-overlay") {
     return <SnipOverlay />;
   }
