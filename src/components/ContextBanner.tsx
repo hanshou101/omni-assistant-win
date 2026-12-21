@@ -3,18 +3,37 @@ import type { ContextPayload, TriggerSource } from "../types/protocol";
 const TRIGGER_LABELS: Record<TriggerSource, string> = {
   long_right_click: "长按右键",
   middle_click: "鼠标中键",
+  double_tap_ctrl: "双击 Ctrl",
+  side_button: "鼠标侧键",
   hotkey_clipboard: "快捷键剪贴板",
   shell_context_menu: "Win10 右键菜单",
-  cli: "命令行唤起",
+  cli: "外部/CLI 唤起",
   audio_hotkey: "语音热键",
 };
 
 interface ContextBannerProps {
   context: ContextPayload;
+  pinned?: boolean;
+  autoHideOnBlur?: boolean;
+  showAhkConflictHint?: boolean;
   onCopyPixel?: (hex: string) => void;
+  onTogglePin?: () => void;
+  onClose?: () => void;
+  onDisableLongRightClick?: () => void;
+  onDismissAhkHint?: () => void;
 }
 
-export function ContextBanner({ context, onCopyPixel }: ContextBannerProps) {
+export function ContextBanner({
+  context,
+  pinned = false,
+  autoHideOnBlur = true,
+  showAhkConflictHint = false,
+  onCopyPixel,
+  onTogglePin,
+  onClose,
+  onDisableLongRightClick,
+  onDismissAhkHint,
+}: ContextBannerProps) {
   const triggerLabel = TRIGGER_LABELS[context.trigger] ?? context.trigger;
 
   let summaryText = "当前无选中文本或文件，可使用窗口/系统快捷动作或输入前缀直达";
@@ -49,36 +68,69 @@ export function ContextBanner({ context, onCopyPixel }: ContextBannerProps) {
   return (
     <header className="context-banner" data-testid="context-banner">
       <div className="context-meta-row">
-        <span className="pill pill-trigger">{triggerLabel}</span>
-        <span className="pill pill-kind">{kindBadge}</span>
-        {context.foregroundApp?.exe && (
-          <span className="pill pill-app" title={context.foregroundApp.title}>
-            {context.foregroundApp.exe}
-          </span>
-        )}
-        {context.pixelHex && (
-          <button
-            type="button"
-            className="pill pill-color"
-            title={`点击复制游标处像素色值 ${context.pixelHex}`}
-            onClick={() => onCopyPixel?.(context.pixelHex!)}
-          >
+        <div className="context-pills-left">
+          <span className="pill pill-trigger">{triggerLabel}</span>
+          <span className="pill pill-kind">{kindBadge}</span>
+          {context.foregroundApp?.exe && (
+            <span className="pill pill-app" title={context.foregroundApp.title}>
+              {context.foregroundApp.exe}
+            </span>
+          )}
+          {context.pixelHex && (
+            <button
+              type="button"
+              className="pill pill-color"
+              title={`点击复制游标处像素色值 ${context.pixelHex}`}
+              onClick={() => onCopyPixel?.(context.pixelHex!)}
+            >
+              <span
+                className="color-dot"
+                style={{ backgroundColor: context.pixelHex }}
+                aria-hidden="true"
+              />
+              {context.pixelHex}
+            </button>
+          )}
+          {context.targetRect && (
             <span
-              className="color-dot"
-              style={{ backgroundColor: context.pixelHex }}
-              aria-hidden="true"
-            />
-            {context.pixelHex}
-          </button>
-        )}
-        {context.targetRect && (
-          <span
-            className="pill pill-rect"
-            title="UIA ElementFromPoint 预探元素矩形（供 Wave 2 智能吸框消费）"
-          >
-            框 {context.targetRect.width}×{context.targetRect.height}
-          </span>
-        )}
+              className="pill pill-rect"
+              title="UIA ElementFromPoint 预探元素矩形"
+            >
+              框 {context.targetRect.width}×{context.targetRect.height}
+            </span>
+          )}
+        </div>
+
+        <div className="panel-window-controls">
+          {autoHideOnBlur && onTogglePin && (
+            <button
+              type="button"
+              className={`window-ctrl-btn ${pinned ? "is-pinned" : ""}`}
+              data-testid="panel-pin-btn"
+              aria-pressed={pinned}
+              title={
+                pinned
+                  ? "已固定面板（点窗口外不会关闭；点击取消固定或按 Ctrl+P）"
+                  : "固定面板（点窗口外时保持打开，Ctrl+P 切换）"
+              }
+              onClick={onTogglePin}
+            >
+              {pinned ? "📌 已固定" : "📌 固定"}
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              className="window-ctrl-btn window-close-btn"
+              data-testid="panel-close-btn"
+              aria-label="关闭面板"
+              title="关闭面板（也可点击窗口外部或按 Esc）"
+              onClick={onClose}
+            >
+              ✕
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="context-preview" title={summaryText}>
@@ -88,6 +140,36 @@ export function ContextBanner({ context, onCopyPixel }: ContextBannerProps) {
       {context.terminalGuarded && (
         <div className="terminal-guard-notice" role="status" data-testid="terminal-guard-notice">
           🛡️ {context.guardReason ?? "已触发终端 SIGINT 防护：未向终端窗口模拟 Ctrl+C"}
+        </div>
+      )}
+
+      {showAhkConflictHint && (
+        <div className="ahk-conflict-notice" role="status" data-testid="ahk-conflict-notice">
+          <span>
+            检测到 AutoHotkey 正在运行：如 AHK 占用了右键手势，建议关闭长按右键（改用中键 / 双击 Ctrl / Alt+Q）。
+          </span>
+          <div className="ahk-notice-actions">
+            {onDisableLongRightClick && (
+              <button
+                type="button"
+                className="ahk-action-btn"
+                data-testid="disable-long-right-click-btn"
+                onClick={onDisableLongRightClick}
+              >
+                关闭长按右键
+              </button>
+            )}
+            {onDismissAhkHint && (
+              <button
+                type="button"
+                className="ahk-dismiss-btn"
+                aria-label="忽略提示"
+                onClick={onDismissAhkHint}
+              >
+                ✕
+              </button>
+            )}
+          </div>
         </div>
       )}
     </header>

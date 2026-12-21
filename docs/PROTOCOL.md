@@ -29,7 +29,7 @@ Windows 本机运行时目录：`%LOCALAPPDATA%\OmniAssistant\`（开发测试�
 {
   "version": "1.0",
   "capturedAt": "2026-12-21T04:00:00Z",
-  "trigger": "long_right_click | middle_click | hotkey_clipboard | shell_context_menu | cli | audio_hotkey",
+  "trigger": "long_right_click | middle_click | double_tap_ctrl | side_button | hotkey_clipboard | shell_context_menu | cli | audio_hotkey",
   "kind": "text | url | image | files | audio | video | color | window | empty",
   "text": "选中的纯文本或剪贴板文本（可选）",
   "url": "若 text 为合法 http(s) URL 则提取（可选）",
@@ -78,9 +78,13 @@ Windows 本机运行时目录：`%LOCALAPPDATA%\OmniAssistant\`（开发测试�
 ```yaml
 version: 1
 settings:
+  longRightClickEnabled: true
   longRightClickMs: 260
   longRightClickMoveTolerancePx: 8
   middleClickEnabled: true
+  doubleTapCtrlEnabled: true
+  sideButtonTrigger: "none"   # "none" | "xbutton1" | "xbutton2"
+  autoHideOnBlur: true
   clipboardHotkey: "Alt+Q"
   clipboardAutoPasteWindowSec: 5
   urlMaxEncodedChars: 1800
@@ -89,6 +93,7 @@ actions:
     name: "Google AI 搜索"
     description: "直开 Google AI 模式 (udm=50) 快速检索当前内容"
     prefix: "ai"
+    aliases: []               # 可选，额外前缀别名数组（如《不贰过》主前缀 beg，别名 ["bg"]）
     icon: "sparkles"
     layer: "L1"               # L1=引擎可独立秒开执行 | L2=优先走 Obsidian 插件联动
     pinToSuperPanel: true
@@ -99,7 +104,7 @@ actions:
     longTextFallback: "vlm_or_ai_bubble"
 ```
 
-> **动作项可选扩展字段（双端无损往返）**：`description`、`prefix`、`icon`、`enabled`（默认 `true`）、`template`（`kind: url` 必填）、`templates`（`kind: url_multi` 必填）、`longTextFallback`、`systemAction`（`kind: win_system` 必填）、`commandId`（`kind: obsidian_cockpit` 必填）、`prompt`（`kind: vlm_ask` 默认提示词）、`extensionSlot`（`kind: file_process` 未来模态扩展槽）。
+> **动作项可选扩展字段（双端无损往返）**：`description`、`prefix`、`aliases`（字符串数组）、`icon`、`enabled`（默认 `true`）、`template`（`kind: url` 必填）、`templates`（`kind: url_multi` 必填）、`longTextFallback`、`systemAction`（`kind: win_system` 必填）、`commandId`（`kind: obsidian_cockpit` 必填）、`prompt`（`kind: vlm_ask` 默认提示词）、`extensionSlot`（`kind: file_process` 未来模态扩展槽）。
 > **URL 模板占位符**：`{{encoded_text}}`（严格 `encodeURIComponent`）、`{{encoded_url}}`、`{{url}}`，原始文本同时兼容 `{{text}}` 与 `{{raw_text}}`。
 > **设置数值校验区间**：`longRightClickMs` `80..3000`、`longRightClickMoveTolerancePx` `0..200`、`clipboardAutoPasteWindowSec` `0..60`、`urlMaxEncodedChars` `64..32000`；`actions` 列表不可为空。
 

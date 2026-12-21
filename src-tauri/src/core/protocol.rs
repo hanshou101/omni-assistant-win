@@ -9,6 +9,8 @@ pub const PROTOCOL_VERSION: &str = "1.0";
 pub enum TriggerSource {
     LongRightClick,
     MiddleClick,
+    DoubleTapCtrl,
+    SideButton,
     HotkeyClipboard,
     ShellContextMenu,
     Cli,

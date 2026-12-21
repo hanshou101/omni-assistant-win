@@ -1,19 +1,20 @@
 use std::ffi::c_void;
 
-use windows::core::{BOOL, PWSTR};
+use windows::core::{w, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, ReleaseDC, HDC, HMONITOR, MONITORINFO,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindow, SetForegroundWindow, SetWindowPos,
-    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    WS_EX_TOPMOST,
+    BringWindowToTop, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
+    SetForegroundWindow, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
 };
 
 use crate::core::positioning::MonitorWorkArea;
@@ -153,6 +154,76 @@ pub fn restore_foreground_window(hwnd_raw: isize) {
         if IsWindow(Some(hwnd)).as_bool() {
             let _ = SetForegroundWindow(hwnd);
         }
+    }
+}
+
+/// Reliably bring our own Super Panel HWND to foreground even under Windows Foreground Lock
+/// so WebView2 always receives keyboard & wheel input and the previous window receives
+/// `WM_CAPTURECHANGED` cleanly.
+pub fn force_foreground_window(hwnd_raw: isize) {
+    let target = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        if !IsWindow(Some(target)).as_bool() {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        if fg == target {
+            return;
+        }
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
+        let _ = BringWindowToTop(target);
+        let _ = SetForegroundWindow(target);
+        if attached {
+            let _ = AttachThreadInput(fg_tid, cur_tid, false);
+        }
+    }
+}
+
+/// Returns true when the given foreground window belongs to a Windows UAC / security consent UI
+/// or an elevated process inaccessible under UIPI (where sending Ctrl+C or popping an overlay
+/// could interfere with elevation dialogs).
+pub fn is_uac_or_elevated_foreground(hwnd_raw: isize, exe_name: &str, pid: u32) -> bool {
+    let lower = exe_name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "consent.exe" | "credentialuibroker.exe" | "lockapp.exe" | "logonui.exe"
+    ) {
+        return true;
+    }
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    // From a standard medium-integrity process, OpenProcess(PROCESS_QUERY_INFORMATION) fails with
+    // ERROR_ACCESS_DENIED on elevated (Administrator) or protected processes.
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                false
+            }
+            Err(_) => true,
+        }
+    }
+}
+
+/// Fast, non-intrusive detection of running AutoHotkey v1/v2 scripts (via their standard hidden
+/// top-level window class `AutoHotkey`) so we can surface one-click right-click compatibility tips.
+pub fn is_autohotkey_running() -> bool {
+    unsafe {
+        FindWindowW(w!("AutoHotkey"), PCWSTR::null())
+            .map(|h| !h.0.is_null())
+            .unwrap_or(false)
     }
 }
 

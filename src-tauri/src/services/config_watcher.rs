@@ -24,6 +24,15 @@ pub fn load_actions_from_disk(path: &Path) -> Result<ActionsConfig, String> {
     parse_and_validate_yaml(&raw).map_err(|e| format!("invalid {}: {e}", path.display()))
 }
 
+pub fn save_actions_to_disk(path: &Path, cfg: &ActionsConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("failed to create config dir: {e}"))?;
+    }
+    let yaml = serde_yaml_ng::to_string(cfg)
+        .map_err(|e| format!("failed to serialize actions.yaml: {e}"))?;
+    fs::write(path, yaml).map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
 pub struct ActionsWatcherHandle {
     _watcher: RecommendedWatcher,
 }

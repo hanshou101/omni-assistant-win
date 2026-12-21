@@ -40,7 +40,8 @@ const SAMPLE_CONFIG: ActionsConfig = {
     {
       id: "obsidian-buerguo",
       name: "查《不贰过》",
-      prefix: "bg",
+      prefix: "beg",
+      aliases: ["bg"],
       icon: "book",
       layer: "L2",
       pinToSuperPanel: true,
@@ -91,14 +92,37 @@ describe("pinyin & fuzzy search", () => {
 });
 
 describe("3-tier funnel & prefix dispatch", () => {
-  it("routes prefix commands like `ai <query>` and `bg <query>` directly", () => {
+  it("routes prefix commands like `ai <query>`, `beg <query>`, and legacy alias `bg <query>` directly", () => {
     const ai = detectPrefixDispatch(SAMPLE_CONFIG.actions, "ai Rust Tauri v2");
     expect(ai?.action.id).toBe("google-ai-search");
     expect(ai?.argument).toBe("Rust Tauri v2");
 
+    const beg = detectPrefixDispatch(SAMPLE_CONFIG.actions, "beg SIGINT 保护");
+    expect(beg?.action.id).toBe("obsidian-buerguo");
+    expect(beg?.argument).toBe("SIGINT 保护");
+
     const bg = detectPrefixDispatch(SAMPLE_CONFIG.actions, "BG SIGINT 保护");
     expect(bg?.action.id).toBe("obsidian-buerguo");
     expect(bg?.argument).toBe("SIGINT 保护");
+
+    // Legacy v0.1.1 action item without aliases still matches `beg` automatically
+    const legacyBeg = detectPrefixDispatch(
+      [
+        {
+          id: "obsidian-buerguo",
+          name: "查《不贰过》",
+          prefix: "bg",
+          icon: "book",
+          layer: "L2",
+          pinToSuperPanel: true,
+          contexts: ["text", "empty"],
+          kind: "obsidian_buerguo",
+        },
+      ],
+      "beg 卡死排查",
+    );
+    expect(legacyBeg?.action.id).toBe("obsidian-buerguo");
+    expect(legacyBeg?.argument).toBe("卡死排查");
   });
 
   it("organizes text context into pinned and recommended tiers while excluding files-only actions", () => {

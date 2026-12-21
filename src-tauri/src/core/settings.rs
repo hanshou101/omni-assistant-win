@@ -78,7 +78,12 @@ pub struct LocalSettings {
     /// Optional local Vault path used for offline `obsidian_inbox` fallback when Obsidian is closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_path: Option<String>,
-    /// Seconds the panel stays hidden before lowering WebView2 memory target level to Low.
+    /// Opt-in aggressive WebView2 Low memory target level when hidden.
+    /// Disabled by default (v0.1.2+) to prevent Win10 WebView2 compositor/scroll freezes on wake.
+    #[serde(default)]
+    pub enable_webview_low_memory: bool,
+    /// Seconds the panel stays hidden before lowering WebView2 memory target level to Low
+    /// (only active when `enable_webview_low_memory` is explicitly set to `true`).
     #[serde(default = "default_memory_idle_secs")]
     pub webview_low_memory_delay_secs: u64,
     /// Extra process names to block from simulated Ctrl+C in addition to PROTOCOL.md §2.1 defaults.
@@ -105,6 +110,7 @@ impl Default for LocalSettings {
         Self {
             theme: default_theme(),
             vault_path: None,
+            enable_webview_low_memory: false,
             webview_low_memory_delay_secs: default_memory_idle_secs(),
             extra_terminal_blacklist: Vec::new(),
             vlm: None,
@@ -120,6 +126,7 @@ pub struct SafeLocalSettingsView {
     pub theme: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault_path: Option<String>,
+    pub enable_webview_low_memory: bool,
     pub webview_low_memory_delay_secs: u64,
     pub extra_terminal_blacklist: Vec<String>,
     pub has_standalone_vlm: bool,
@@ -143,6 +150,7 @@ impl LocalSettings {
         SafeLocalSettingsView {
             theme: self.theme.clone(),
             vault_path: self.vault_path.clone(),
+            enable_webview_low_memory: self.enable_webview_low_memory,
             webview_low_memory_delay_secs: self.webview_low_memory_delay_secs,
             extra_terminal_blacklist: self.extra_terminal_blacklist.clone(),
             has_standalone_vlm: self

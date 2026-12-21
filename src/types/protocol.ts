@@ -1,6 +1,8 @@
 export type TriggerSource =
   | "long_right_click"
   | "middle_click"
+  | "double_tap_ctrl"
+  | "side_button"
   | "hotkey_clipboard"
   | "shell_context_menu"
   | "cli"
@@ -98,12 +100,24 @@ export type ActionKind =
   | "obsidian_cockpit";
 
 export interface ActionSettings {
+  longRightClickEnabled?: boolean;
   longRightClickMs: number;
   longRightClickMoveTolerancePx: number;
   middleClickEnabled: boolean;
+  doubleTapCtrlEnabled?: boolean;
+  sideButtonTrigger?: "none" | "xbutton1" | "xbutton2" | string;
+  autoHideOnBlur?: boolean;
   clipboardHotkey: string;
   clipboardAutoPasteWindowSec: number;
   urlMaxEncodedChars: number;
+}
+
+export interface UpdateTriggerSettingsRequest {
+  longRightClickEnabled?: boolean;
+  middleClickEnabled?: boolean;
+  doubleTapCtrlEnabled?: boolean;
+  autoHideOnBlur?: boolean;
+  sideButtonTrigger?: string;
 }
 
 export interface ActionItem {
@@ -111,6 +125,7 @@ export interface ActionItem {
   name: string;
   description?: string;
   prefix?: string;
+  aliases?: string[];
   icon: string;
   layer: ActionLayer;
   pinToSuperPanel: boolean;
@@ -153,6 +168,7 @@ export interface ContextMenuStatus {
 export interface LocalSettings {
   theme: "system" | "light" | "dark";
   vaultPath?: string;
+  enableWebviewLowMemory?: boolean;
   webviewLowMemoryDelaySecs: number;
   extraTerminalBlacklist: string[];
   hasStandaloneVlm?: boolean;
@@ -173,6 +189,9 @@ export interface BootstrapState {
   settings: LocalSettings;
   homeDir: string;
   actionsPath: string;
+  ahkDetected?: boolean;
+  panelPinned?: boolean;
+  autostartEnabled?: boolean;
 }
 
 export interface ExecuteActionRequest {

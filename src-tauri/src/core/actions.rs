@@ -16,12 +16,20 @@ pub enum ActionsError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionSettings {
+    #[serde(default = "default_true")]
+    pub long_right_click_enabled: bool,
     #[serde(default = "default_long_right_click_ms")]
     pub long_right_click_ms: u64,
     #[serde(default = "default_long_right_click_move_tolerance_px")]
     pub long_right_click_move_tolerance_px: i32,
     #[serde(default = "default_true")]
     pub middle_click_enabled: bool,
+    #[serde(default = "default_true")]
+    pub double_tap_ctrl_enabled: bool,
+    #[serde(default = "default_side_button_trigger")]
+    pub side_button_trigger: String,
+    #[serde(default = "default_true")]
+    pub auto_hide_on_blur: bool,
     #[serde(default = "default_clipboard_hotkey")]
     pub clipboard_hotkey: String,
     #[serde(default = "default_clipboard_window_sec")]
@@ -42,6 +50,9 @@ fn default_true() -> bool {
 fn is_true(v: &bool) -> bool {
     *v
 }
+fn default_side_button_trigger() -> String {
+    "none".to_string()
+}
 fn default_clipboard_hotkey() -> String {
     "Alt+Q".to_string()
 }
@@ -55,9 +66,13 @@ fn default_url_max_encoded_chars() -> usize {
 impl Default for ActionSettings {
     fn default() -> Self {
         Self {
+            long_right_click_enabled: default_true(),
             long_right_click_ms: default_long_right_click_ms(),
             long_right_click_move_tolerance_px: default_long_right_click_move_tolerance_px(),
             middle_click_enabled: default_true(),
+            double_tap_ctrl_enabled: default_true(),
+            side_button_trigger: default_side_button_trigger(),
+            auto_hide_on_blur: default_true(),
             clipboard_hotkey: default_clipboard_hotkey(),
             clipboard_auto_paste_window_sec: default_clipboard_window_sec(),
             url_max_encoded_chars: default_url_max_encoded_chars(),
@@ -98,6 +113,8 @@ pub struct ActionItem {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     #[serde(default = "default_icon")]
     pub icon: String,
     pub layer: ActionLayer,
@@ -139,9 +156,13 @@ pub struct ActionsConfig {
 
 pub const DEFAULT_ACTIONS_YAML: &str = r#"version: 1
 settings:
+  longRightClickEnabled: true
   longRightClickMs: 260
   longRightClickMoveTolerancePx: 8
   middleClickEnabled: true
+  doubleTapCtrlEnabled: true
+  sideButtonTrigger: "none"
+  autoHideOnBlur: true
   clipboardHotkey: "Alt+Q"
   clipboardAutoPasteWindowSec: 3
   urlMaxEncodedChars: 1800
@@ -161,7 +182,8 @@ actions:
   - id: dual-ai-compare
     name: "双引擎对比 (Google AI + Perplexity)"
     description: "并发打开 Google AI (udm=50) 与 Perplexity 交叉对照"
-    prefix: "vs"
+    prefix: "dual"
+    aliases: ["vs"]
     icon: "columns"
     layer: L1
     pinToSuperPanel: true
@@ -186,7 +208,8 @@ actions:
   - id: perplexity-search
     name: "Perplexity 检索"
     description: "使用 Perplexity 深度检索并附来源引用"
-    prefix: "pp"
+    prefix: "px"
+    aliases: ["pp"]
     icon: "search"
     layer: L1
     pinToSuperPanel: false
@@ -219,7 +242,8 @@ actions:
   - id: grok-search
     name: "Grok 检索"
     description: "使用 Grok 检索实时资讯与技术讨论"
-    prefix: "gr"
+    prefix: "gk"
+    aliases: ["gr"]
     icon: "flame"
     layer: L1
     pinToSuperPanel: false
@@ -229,8 +253,9 @@ actions:
 
   - id: obsidian-buerguo
     name: "查《不贰过》"
-    description: "在面板内即时检索个人避坑条目，未命中可一键转 Google AI"
-    prefix: "bg"
+    description: "在面板内即时检索个人避坑条目（拼音首字母 beg，兼容旧别名 bg），未命中可一键转 Google AI"
+    prefix: "beg"
+    aliases: ["bg"]
     icon: "book"
     layer: L2
     pinToSuperPanel: true
@@ -304,7 +329,8 @@ actions:
   - id: obsidian-cockpit-dashboard
     name: "打开 LifeCopilot 驾驶舱"
     description: "经本机桥接触发 Obsidian LifeCopilot 命令"
-    prefix: "cockpit"
+    prefix: "lc"
+    aliases: ["cockpit"]
     icon: "compass"
     layer: L2
     pinToSuperPanel: false
@@ -315,7 +341,8 @@ actions:
   - id: color-pick-cursor
     name: "屏幕放大镜取色器"
     description: "启动 11×11 局部像素放大镜实时取色（HEX / RGB / HSL），单击即复制"
-    prefix: "col"
+    prefix: "color"
+    aliases: ["col"]
     icon: "palette"
     layer: L1
     pinToSuperPanel: true
@@ -346,6 +373,7 @@ actions:
     name: "智能吸框截图并贴图"
     description: "UIA ElementFromPoint 智能吸框 + 自由拖选截图，一键置顶贴图 Pin / OCR / AI / 二维码"
     prefix: "snip"
+    aliases: ["pin"]
     icon: "scissors"
     layer: L1
     pinToSuperPanel: true
@@ -365,7 +393,8 @@ actions:
   - id: file-process-slot
     name: "多模态文件快处理 (图片压缩 / WebP / PDF 速览)"
     description: "图片无损/有损压缩、转 WebP、转 Base64 Data URI、PDF 速览送 VLM 与一键归档 Vault"
-    prefix: "fp"
+    prefix: "file"
+    aliases: ["fp"]
     icon: "sliders"
     layer: L1
     pinToSuperPanel: true
@@ -414,6 +443,16 @@ pub fn validate_config(config: &ActionsConfig) -> Result<(), ActionsError> {
     if config.settings.url_max_encoded_chars < 64 {
         return Err(ActionsError::Validation(
             "urlMaxEncodedChars must be >= 64".into(),
+        ));
+    }
+    let side_btn = config
+        .settings
+        .side_button_trigger
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(side_btn.as_str(), "" | "none" | "xbutton1" | "xbutton2") {
+        return Err(ActionsError::Validation(
+            "sideButtonTrigger must be one of: none, xbutton1, xbutton2".into(),
         ));
     }
     if config.actions.is_empty() {
@@ -512,17 +551,43 @@ pub struct PrefixMatch<'a> {
     pub argument: String,
 }
 
-/// Parse prefix command syntax such as `ai rust tauri` or `bg git rebase`.
+/// Return all effective prefix tokens (primary prefix + aliases + v0.1.1 upgrade fallback `beg` for `obsidian-buerguo`).
+pub fn effective_prefixes(action: &ActionItem) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    if let Some(p) = action
+        .prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push(p);
+    }
+    for alias in &action.aliases {
+        let trimmed = alias.trim();
+        if !trimmed.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed);
+        }
+    }
+    // Smooth v0.1.1 -> v0.1.2 upgrade: users with an older actions.yaml containing `prefix: "bg"`
+    // still get intuitive `beg` ("不贰过" pinyin initials) automatically without editing YAML.
+    if action.kind == ActionKind::ObsidianBuerguo
+        && !out.iter().any(|e| e.eq_ignore_ascii_case("beg"))
+    {
+        out.push("beg");
+    }
+    out
+}
+
+/// Parse prefix command syntax such as `ai rust tauri`, `beg git rebase`, or legacy `bg git rebase`.
 pub fn match_prefix_command<'a>(config: &'a ActionsConfig, input: &str) -> Option<PrefixMatch<'a>> {
     let trimmed = input.trim_start();
     let (prefix_token, rest) = trimmed.split_once(char::is_whitespace)?;
     let prefix_lower = prefix_token.to_ascii_lowercase();
     let action = config.actions.iter().find(|a| {
         a.enabled
-            && a.prefix
-                .as_deref()
-                .map(|p| p.eq_ignore_ascii_case(&prefix_lower))
-                .unwrap_or(false)
+            && effective_prefixes(a)
+                .into_iter()
+                .any(|p| p.eq_ignore_ascii_case(&prefix_lower))
     })?;
     Some(PrefixMatch {
         action,
@@ -568,11 +633,9 @@ pub fn filter_and_rank_actions<'a>(
                 };
                 Some((action, tier, idx))
             } else {
-                let prefix_hit = action
-                    .prefix
-                    .as_deref()
-                    .map(|p| p.to_ascii_lowercase().starts_with(&q))
-                    .unwrap_or(false);
+                let prefix_hit = effective_prefixes(action)
+                    .into_iter()
+                    .any(|p| p.to_ascii_lowercase().starts_with(&q));
                 let name_hit = action.name.to_ascii_lowercase().contains(&q);
                 let id_hit = action.id.to_ascii_lowercase().contains(&q);
                 let desc_hit = action
@@ -643,15 +706,43 @@ mod tests {
     }
 
     #[test]
-    fn prefix_dispatch_matches_ai_and_bg() {
+    fn prefix_dispatch_matches_ai_beg_and_legacy_bg_aliases() {
         let cfg = default_actions_config();
         let m = match_prefix_command(&cfg, "ai Rust Tauri v2").unwrap();
         assert_eq!(m.action.id, "google-ai-search");
         assert_eq!(m.argument, "Rust Tauri v2");
 
+        let beg = match_prefix_command(&cfg, "beg 权限报错").unwrap();
+        assert_eq!(beg.action.id, "obsidian-buerguo");
+        assert_eq!(beg.argument, "权限报错");
+
         let bg = match_prefix_command(&cfg, "BG 权限报错").unwrap();
         assert_eq!(bg.action.id, "obsidian-buerguo");
         assert_eq!(bg.argument, "权限报错");
+
+        let vs = match_prefix_command(&cfg, "vs rust vs go").unwrap();
+        assert_eq!(vs.action.id, "dual-ai-compare");
+        assert_eq!(vs.argument, "rust vs go");
+
+        // Legacy v0.1.1 YAML without aliases still resolves `beg` automatically
+        let legacy_yaml = r#"
+version: 1
+actions:
+  - id: obsidian-buerguo
+    name: "查《不贰过》"
+    prefix: "bg"
+    layer: L2
+    pinToSuperPanel: true
+    contexts: ["text", "empty"]
+    kind: obsidian_buerguo
+"#;
+        let legacy = parse_and_validate_yaml(legacy_yaml).unwrap();
+        assert!(legacy.settings.long_right_click_enabled);
+        assert!(legacy.settings.double_tap_ctrl_enabled);
+        assert!(legacy.settings.auto_hide_on_blur);
+        let legacy_beg = match_prefix_command(&legacy, "beg 卡死排查").unwrap();
+        assert_eq!(legacy_beg.action.id, "obsidian-buerguo");
+        assert_eq!(legacy_beg.argument, "卡死排查");
     }
 
     #[test]

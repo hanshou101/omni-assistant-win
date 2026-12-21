@@ -3,6 +3,10 @@ pub struct CliCommand {
     pub context_files: Vec<String>,
     pub action_id: Option<String>,
     pub open_panel: bool,
+    /// Run full foreground selection / desktop-file capture pipeline and open the Super Panel.
+    /// Designed for external single-authority triggers (e.g. AutoHotkey / mouse gesture tools)
+    /// to avoid dual WH_MOUSE_LL hook conflicts.
+    pub trigger_panel: bool,
     pub install_context_menu: bool,
     pub uninstall_context_menu: bool,
 }
@@ -40,6 +44,9 @@ impl CliCommand {
                 "--open-panel" => {
                     cmd.open_panel = true;
                 }
+                "--trigger-panel" => {
+                    cmd.trigger_panel = true;
+                }
                 "--install-context-menu" => {
                     cmd.install_context_menu = true;
                 }
@@ -60,6 +67,7 @@ impl CliCommand {
         !self.context_files.is_empty()
             || self.action_id.is_some()
             || self.open_panel
+            || self.trigger_panel
             || self.install_context_menu
             || self.uninstall_context_menu
     }
@@ -84,5 +92,9 @@ mod tests {
         let bare = CliCommand::parse_args([r"D:\Docs\report.pdf"]);
         assert_eq!(bare.context_files, vec![r"D:\Docs\report.pdf"]);
         assert!(bare.action_id.is_none());
+
+        let trig = CliCommand::parse_args(["--trigger-panel"]);
+        assert!(trig.trigger_panel);
+        assert!(trig.has_invocation());
     }
 }

@@ -26,9 +26,13 @@ export function makeMockApi(
     actionsConfig: {
       version: 1,
       settings: {
+        longRightClickEnabled: true,
         longRightClickMs: 260,
         longRightClickMoveTolerancePx: 8,
         middleClickEnabled: true,
+        doubleTapCtrlEnabled: true,
+        sideButtonTrigger: "none",
+        autoHideOnBlur: true,
         clipboardHotkey: "Alt+Q",
         clipboardAutoPasteWindowSec: 3,
         urlMaxEncodedChars: 1800,
@@ -49,7 +53,8 @@ export function makeMockApi(
         {
           id: "obsidian-buerguo",
           name: "查《不贰过》",
-          prefix: "bg",
+          prefix: "beg",
+          aliases: ["bg"],
           icon: "book",
           layer: "L2",
           pinToSuperPanel: true,
@@ -83,11 +88,15 @@ export function makeMockApi(
     },
     settings: {
       theme: "system",
+      enableWebviewLowMemory: false,
       webviewLowMemoryDelaySecs: 60,
       extraTerminalBlacklist: [],
     },
     homeDir: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant",
     actionsPath: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant\\actions.yaml",
+    ahkDetected: false,
+    panelPinned: false,
+    autostartEnabled: false,
     ...bootstrapOverrides,
   };
 
@@ -99,6 +108,18 @@ export function makeMockApi(
       message: "已打开 Google AI 搜索",
     } satisfies ActionExecutionResult),
     hidePanelAndRestoreFocus: vi.fn().mockResolvedValue(undefined),
+    setPanelPinned: vi.fn().mockImplementation(async (pinned: boolean) => pinned),
+    updateTriggerSettings: vi.fn().mockImplementation(async (req) => ({
+      ...bootstrap.actionsConfig,
+      settings: {
+        ...bootstrap.actionsConfig.settings,
+        ...req,
+      },
+    })),
+    createStartMenuShortcut: vi
+      .fn()
+      .mockResolvedValue("C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\万能助手\\万能助手 OmniAssistant.lnk"),
+    setAutostartEnabled: vi.fn().mockImplementation(async (enabled: boolean) => enabled),
     openExternalUrl: vi.fn().mockResolvedValue(undefined),
     openActionsYaml: vi.fn().mockResolvedValue(undefined),
     probeBridgeHealth: vi.fn().mockResolvedValue(bootstrap.bridgeStatus),
@@ -252,6 +273,7 @@ export function makeMockApi(
     onActionToast: vi.fn().mockResolvedValue(() => {}),
     onVlmStreamChunk: vi.fn().mockResolvedValue(() => {}),
     onMultimodalResult: vi.fn().mockResolvedValue(() => {}),
+    onPanelPinned: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };
 }

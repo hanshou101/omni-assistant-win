@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 
+use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, TreeScope_Subtree, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationTextPattern, TreeScope_Subtree,
+    UIA_TextPatternId,
 };
 
 use crate::core::protocol::{CursorPos, ScreenRect};
@@ -33,11 +35,21 @@ impl Drop for ComMtaGuard {
     }
 }
 
+unsafe fn create_bounded_uia() -> Option<IUIAutomation> {
+    let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok()?;
+    // Guard against the 20-second default Windows UIA hang on stalled / elevated windows.
+    if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
+        let _ = uia2.SetConnectionTimeout(300);
+        let _ = uia2.SetTransactionTimeout(500);
+    }
+    Some(uia)
+}
+
 /// Attempt zero-clipboard selected text extraction via `IUIAutomation` `TextPattern.GetSelection()`.
 pub fn try_get_selected_text() -> Option<String> {
     let _com = ComMtaGuard::init();
     unsafe {
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok()?;
+        let uia = create_bounded_uia()?;
         let focused = uia.GetFocusedElement().ok()?;
         let pattern: IUIAutomationTextPattern =
             focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
@@ -74,7 +86,7 @@ pub fn try_get_selected_text() -> Option<String> {
 pub fn probe_element_rect(cursor: CursorPos) -> Option<ScreenRect> {
     let _com = ComMtaGuard::init();
     unsafe {
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok()?;
+        let uia = create_bounded_uia()?;
         let elem = uia
             .ElementFromPoint(POINT {
                 x: cursor.x,
@@ -123,8 +135,7 @@ pub fn collect_uia_snap_rects(
     };
 
     unsafe {
-        let Ok(uia): Result<IUIAutomation, _> = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
-        else {
+        let Some(uia) = create_bounded_uia() else {
             return results;
         };
 

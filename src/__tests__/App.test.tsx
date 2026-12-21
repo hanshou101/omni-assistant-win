@@ -156,4 +156,23 @@ describe("Super Panel App", () => {
     });
     expect(screen.getByText(/SIGINT/)).toBeInTheDocument();
   });
+
+  it("supports pinning the panel, clicking close button, and 1-click disabling long right-click on AHK conflict", async () => {
+    const user = userEvent.setup();
+    const api = makeMockApi(undefined, { ahkDetected: true });
+    render(<App api={api} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ahk-conflict-notice")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId("panel-pin-btn"));
+    expect(api.setPanelPinned).toHaveBeenCalledWith(true);
+
+    await user.click(screen.getByTestId("disable-long-right-click-btn"));
+    expect(api.updateTriggerSettings).toHaveBeenCalledWith({ longRightClickEnabled: false });
+
+    await user.click(screen.getByTestId("panel-close-btn"));
+    expect(api.hidePanelAndRestoreFocus).toHaveBeenCalled();
+  });
 });
