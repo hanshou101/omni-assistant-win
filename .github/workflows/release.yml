@@ -121,15 +121,15 @@ jobs:
       - name: Generate GitHub Release notes
         shell: pwsh
         run: |
-          $checksums = Get-Content -Raw "release-artifacts/SHA256SUMS.txt"
-          $notes = @"
-          ## 万能助手 (OmniAssistant) ${{ env.RELEASE_TAG }} — Windows 10/11 原生引擎
+          $checksums = (Get-Content -Raw "release-artifacts/SHA256SUMS.txt").Trim()
+          $template = @'
+          ## 万能助手 (OmniAssistant) __RELEASE_TAG__ — Windows 10/11 原生引擎
 
           基于 **Rust + Tauri v2 + React/TypeScript** 构建的 Windows 原生常驻超级面板与六大多模态效率引擎。
 
           ### 本次发布包含的交付物
-          - **免安装便携版**：`OmniAssistant-${{ env.ARTIFACT_VERSION }}-x64-portable.exe`（双击即用，配置落盘在 `%LOCALAPPDATA%\OmniAssistant\`）
-          - **NSIS 安装程序**：`OmniAssistant_${{ env.ARTIFACT_VERSION }}_x64-setup.exe`（带开始菜单快捷方式与卸载器）
+          - **免安装便携版**：`OmniAssistant-__ARTIFACT_VERSION__-x64-portable.exe`（双击即用，配置落盘在 `%LOCALAPPDATA%\OmniAssistant\`）
+          - **NSIS 安装程序**：`OmniAssistant___ARTIFACT_VERSION___x64-setup.exe`（带开始菜单快捷方式与卸载器）
           - **完整性校验**：`SHA256SUMS.txt`
 
           ### 核心能力一览
@@ -143,11 +143,12 @@ jobs:
 
           ### SHA256 校验值
           ```text
-          $checksums
+          __CHECKSUMS__
           ```
 
           > **Windows Defender 提示**：本版本为未商业签名的开源自编译二进制，个人自用如遇 SmartScreen / Defender 拦截，可在「Windows 安全中心 → 病毒和威胁防护 → 排除项」将程序所在目录加入白名单。
-          "@
+          '@
+          $notes = $template.Replace('__RELEASE_TAG__', $env:RELEASE_TAG).Replace('__ARTIFACT_VERSION__', $env:ARTIFACT_VERSION).Replace('__CHECKSUMS__', $checksums)
           Set-Content -Path "release-notes.md" -Value $notes -Encoding utf8
 
       - name: Create or update GitHub Release
@@ -156,22 +157,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:RELEASE_TAG
-          $assets = Get-ChildItem -Path "release-artifacts" -File | ForEach-Object { $_.FullName }
-          $prereleaseFlag = @()
-          if ("${{ inputs.prerelease }}" -eq "true") {
-            $prereleaseFlag = @("--prerelease")
-          }
+          $assets = @(Get-ChildItem -Path "release-artifacts" -File | ForEach-Object { $_.FullName })
+          $isPrerelease = "${{ inputs.prerelease }}" -eq "true"
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag already exists; updating notes and uploading assets with --clobber..."
             gh release edit $tag --title "OmniAssistant $tag" --notes-file release-notes.md
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             Write-Host "Creating new GitHub Release $tag..."
-            gh release create $tag @assets `
-              --title "OmniAssistant $tag" `
-              --notes-file release-notes.md `
-              --target "${{ github.sha }}" `
-              @prereleaseFlag
+            $ghArgs = @($tag) + $assets + @("--title", "OmniAssistant $tag", "--notes-file", "release-notes.md", "--target", "${{ github.sha }}")
+            if ($isPrerelease) {
+              $ghArgs += "--prerelease"
+            }
+            gh release create @ghArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
