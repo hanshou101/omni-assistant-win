@@ -19,7 +19,8 @@ use windows::Win32::System::Ole::{
     CF_DIB, CF_DIBV5, CF_HDROP, CF_LOCALE, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -323,7 +324,23 @@ pub fn safe_copy_selected_text() -> Option<String> {
     copied
 }
 
+fn wait_for_conflicting_modifiers_released() {
+    for _ in 0..8 {
+        let held = unsafe {
+            GetAsyncKeyState(VK_MENU.0 as i32) < 0
+                || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0
+                || GetAsyncKeyState(VK_LWIN.0 as i32) < 0
+                || GetAsyncKeyState(VK_RWIN.0 as i32) < 0
+        };
+        if !held {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn send_ctrl_c() {
+    wait_for_conflicting_modifiers_released();
     let make_key = |vk: VIRTUAL_KEY, key_up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {

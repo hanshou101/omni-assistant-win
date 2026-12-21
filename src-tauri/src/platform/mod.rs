@@ -24,6 +24,10 @@ pub struct CapturedContext {
     pub payload: ContextPayload,
     /// Raw native HWND of the foreground window captured prior to showing the panel.
     pub foreground_hwnd: Option<isize>,
+    /// True when Windows UAC / security consent UI is active — caller must suppress showing panel.
+    pub suppressed_by_uac: bool,
+    /// True when the foreground window was OmniAssistant itself.
+    pub is_own_window: bool,
 }
 
 pub struct MouseHookHandle {
@@ -39,6 +43,20 @@ impl MouseHookHandle {
         self.inner.update_config(config);
         #[cfg(not(windows))]
         let _ = config;
+    }
+
+    pub fn set_panel_bounds(&self, visible: bool, rect: Option<ScreenRect>) {
+        #[cfg(windows)]
+        self.inner.set_panel_bounds(visible, rect);
+        #[cfg(not(windows))]
+        let _ = (visible, rect);
+    }
+
+    pub fn set_overlay_active(&self, active: bool) {
+        #[cfg(windows)]
+        self.inner.set_overlay_active(active);
+        #[cfg(not(windows))]
+        let _ = active;
     }
 }
 
@@ -108,6 +126,8 @@ pub fn capture_context_for_trigger(
         CapturedContext {
             payload: ContextPayload::empty(trigger, cursor),
             foreground_hwnd: None,
+            suppressed_by_uac: false,
+            is_own_window: false,
         }
     }
 }
@@ -132,6 +152,8 @@ pub fn capture_context_for_clipboard_hotkey(
         CapturedContext {
             payload: ContextPayload::empty(TriggerSource::HotkeyClipboard, CursorPos::default()),
             foreground_hwnd: None,
+            suppressed_by_uac: false,
+            is_own_window: false,
         }
     }
 }
@@ -166,6 +188,63 @@ pub fn restore_foreground_window(hwnd_raw: isize) {
     #[cfg(not(windows))]
     {
         let _ = hwnd_raw;
+    }
+}
+
+pub fn force_foreground_window(hwnd_raw: isize) {
+    #[cfg(windows)]
+    {
+        windows::foreground::force_foreground_window(hwnd_raw);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+    }
+}
+
+pub fn is_autohotkey_running() -> bool {
+    #[cfg(windows)]
+    {
+        windows::foreground::is_autohotkey_running()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn create_start_menu_shortcut(exe_path: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        windows::registry::create_start_menu_shortcut(exe_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_path;
+        Err("开始菜单快捷方式仅在 Windows 平台可用".to_string())
+    }
+}
+
+pub fn check_autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        windows::registry::check_autostart_enabled()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn set_autostart_enabled(exe_path: &str, enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        windows::registry::set_autostart_enabled(exe_path, enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe_path, enabled);
+        Err("开机自启动设置仅在 Windows 平台可用".to_string())
     }
 }
 

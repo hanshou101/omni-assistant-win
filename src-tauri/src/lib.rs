@@ -5,17 +5,18 @@ pub mod services;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    WindowEvent, Wry,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::sync::watch;
@@ -28,7 +29,7 @@ use crate::core::file_processor::{
     inspect_multimodal_file, inspect_pdf_file, mime_from_extension, process_image_file,
     ImageProcessOp, ImageProcessResult, MultimodalFileInspect,
 };
-use crate::core::gesture::GestureConfig;
+use crate::core::gesture::{GestureConfig, SideButtonTrigger};
 use crate::core::ocr::OcrResultPayload;
 use crate::core::paths::{actions_yaml_path, resolve_home_dir, settings_json_path};
 use crate::core::positioning::compute_panel_position;
@@ -49,8 +50,8 @@ use crate::core::vlm::{
 use crate::platform::{ClipboardMonitorHandle, MouseHookHandle};
 use crate::services::bridge_client::BridgeClient;
 use crate::services::config_watcher::{
-    ensure_default_actions_yaml, load_actions_from_disk, spawn_actions_watcher,
-    ActionsWatcherHandle,
+    ensure_default_actions_yaml, load_actions_from_disk, save_actions_to_disk,
+    spawn_actions_watcher, ActionsWatcherHandle,
 };
 use crate::services::executor::{
     execute_action, load_image_from_path, resolve_image_from_context_or_clipboard,
@@ -75,6 +76,19 @@ pub const EVENT_BRIDGE_UPDATED: &str = "omni://bridge-updated";
 pub const EVENT_ACTION_TOAST: &str = "omni://action-toast";
 pub const EVENT_VLM_STREAM_CHUNK: &str = "omni://vlm-stream-chunk";
 pub const EVENT_MULTIMODAL_RESULT: &str = "omni://multimodal-result";
+pub const EVENT_PANEL_PINNED: &str = "omni://panel-pinned";
+
+/// Grace period (ms) right after showing the panel during which transient Windows focus bounces
+/// do not auto-dismiss the panel.
+const BLUR_HIDE_GRACE_MS: u64 = 220;
+
+pub struct TrayToggleItems {
+    pub long_right_click: CheckMenuItem<Wry>,
+    pub middle_click: CheckMenuItem<Wry>,
+    pub double_tap_ctrl: CheckMenuItem<Wry>,
+    pub auto_hide_blur: CheckMenuItem<Wry>,
+    pub autostart: CheckMenuItem<Wry>,
+}
 
 pub struct AppState {
     pub home_dir: PathBuf,
@@ -93,6 +107,17 @@ pub struct AppState {
     pub mouse_hook: Mutex<Option<MouseHookHandle>>,
     pub clipboard_monitor: ClipboardMonitorHandle,
     pub _watcher: Mutex<Option<ActionsWatcherHandle>>,
+    pub app_start: Instant,
+    pub last_shown_ms: AtomicU64,
+    pub panel_pinned: AtomicBool,
+    pub auto_hide_on_blur: AtomicBool,
+    pub tray_toggles: Mutex<Option<TrayToggleItems>>,
+}
+
+impl AppState {
+    pub fn elapsed_ms(&self) -> u64 {
+        self.app_start.elapsed().as_millis() as u64
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +130,9 @@ pub struct BootstrapState {
     pub settings: SafeLocalSettingsView,
     pub home_dir: String,
     pub actions_path: String,
+    pub ahk_detected: bool,
+    pub panel_pinned: bool,
+    pub autostart_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,9 +148,26 @@ struct UpdateSafeSettingsRequest {
     theme: String,
     #[serde(default)]
     vault_path: Option<String>,
+    #[serde(default)]
+    enable_webview_low_memory: bool,
     webview_low_memory_delay_secs: u64,
     #[serde(default)]
     extra_terminal_blacklist: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateTriggerSettingsRequest {
+    #[serde(default)]
+    long_right_click_enabled: Option<bool>,
+    #[serde(default)]
+    middle_click_enabled: Option<bool>,
+    #[serde(default)]
+    double_tap_ctrl_enabled: Option<bool>,
+    #[serde(default)]
+    auto_hide_on_blur: Option<bool>,
+    #[serde(default)]
+    side_button_trigger: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -168,9 +213,78 @@ struct ProcessImageRequest {
 
 fn gesture_config_from_actions(cfg: &ActionsConfig) -> GestureConfig {
     GestureConfig {
+        long_right_click_enabled: cfg.settings.long_right_click_enabled,
         long_right_click_ms: cfg.settings.long_right_click_ms,
         move_tolerance_px: cfg.settings.long_right_click_move_tolerance_px,
         middle_click_enabled: cfg.settings.middle_click_enabled,
+        double_tap_ctrl_enabled: cfg.settings.double_tap_ctrl_enabled,
+        side_button_trigger: SideButtonTrigger::from_config_str(&cfg.settings.side_button_trigger),
+    }
+}
+
+fn sync_tray_checkmarks(state: &AppState, cfg: &ActionsConfig) {
+    if let Ok(guard) = state.tray_toggles.lock() {
+        if let Some(items) = guard.as_ref() {
+            let _ = items
+                .long_right_click
+                .set_checked(cfg.settings.long_right_click_enabled);
+            let _ = items
+                .middle_click
+                .set_checked(cfg.settings.middle_click_enabled);
+            let _ = items
+                .double_tap_ctrl
+                .set_checked(cfg.settings.double_tap_ctrl_enabled);
+            let _ = items
+                .auto_hide_blur
+                .set_checked(cfg.settings.auto_hide_on_blur);
+        }
+    }
+}
+
+fn apply_actions_config_update(app: &AppHandle, state: &Arc<AppState>, new_cfg: ActionsConfig) {
+    let gesture_cfg = gesture_config_from_actions(&new_cfg);
+    state
+        .auto_hide_on_blur
+        .store(new_cfg.settings.auto_hide_on_blur, Ordering::Relaxed);
+    if let Ok(mut guard) = state.actions.write() {
+        *guard = new_cfg.clone();
+    }
+    if let Ok(hook_guard) = state.mouse_hook.lock() {
+        if let Some(hook) = hook_guard.as_ref() {
+            hook.update_config(gesture_cfg);
+        }
+    }
+    sync_tray_checkmarks(state, &new_cfg);
+    let _ = app.emit(EVENT_ACTIONS_UPDATED, &new_cfg);
+}
+
+fn mutate_and_persist_action_settings<F>(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    mutate: F,
+) -> Result<ActionsConfig, String>
+where
+    F: FnOnce(&mut ActionsConfig),
+{
+    let mut cfg = state
+        .actions
+        .read()
+        .map_err(|_| "actions lock poisoned".to_string())?
+        .clone();
+    mutate(&mut cfg);
+    crate::core::actions::validate_config(&cfg).map_err(|e| e.to_string())?;
+    save_actions_to_disk(&state.actions_path, &cfg)?;
+    apply_actions_config_update(app, state, cfg.clone());
+    Ok(cfg)
+}
+
+fn force_focus_window(window: &tauri::WebviewWindow) {
+    let _ = window.set_focus();
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            platform::force_foreground_window(hwnd.0 as isize);
+        }
     }
 }
 
@@ -179,7 +293,7 @@ fn show_super_panel_with_context(
     context: ContextPayload,
     foreground_hwnd: Option<isize>,
 ) {
-    let state = app.state::<Arc<AppState>>();
+    let state = Arc::clone(&app.state::<Arc<AppState>>());
     let cursor = context.cursor;
 
     if let Ok(mut ctx) = state.current_context.write() {
@@ -189,29 +303,58 @@ fn show_super_panel_with_context(
         *hwnd_slot = foreground_hwnd;
     }
 
-    if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
-        let win_for_mem = window.clone();
-        state.memory_keeper.notify_will_show(move || {
-            platform::set_webview_memory_low(&win_for_mem, false);
-        });
+    let low_mem_enabled = state
+        .settings
+        .read()
+        .map(|s| s.enable_webview_low_memory)
+        .unwrap_or(false);
 
-        let monitors = platform::enumerate_monitor_work_areas();
-        let placement = compute_panel_position(
-            cursor,
-            PANEL_LOGICAL_WIDTH,
-            PANEL_LOGICAL_HEIGHT,
-            &monitors,
-            PANEL_CURSOR_OFFSET,
-        );
-        let _ = window.set_size(PhysicalSize::new(
-            placement.width.max(360) as u32,
-            placement.height.max(280) as u32,
-        ));
-        let _ = window.set_position(PhysicalPosition::new(placement.x, placement.y));
-        let _ = window.emit(EVENT_CONTEXT_UPDATED, &context);
-        let _ = window.show();
-        let _ = window.set_focus();
+    let monitors = platform::enumerate_monitor_work_areas();
+    let placement = compute_panel_position(
+        cursor,
+        PANEL_LOGICAL_WIDTH,
+        PANEL_LOGICAL_HEIGHT,
+        &monitors,
+        PANEL_CURSOR_OFFSET,
+    );
+    let panel_rect = ScreenRect {
+        x: placement.x,
+        y: placement.y,
+        width: placement.width.max(360),
+        height: placement.height.max(280),
+    };
+
+    state
+        .last_shown_ms
+        .store(state.elapsed_ms(), Ordering::SeqCst);
+    state.panel_pinned.store(false, Ordering::SeqCst);
+    if let Ok(hook_guard) = state.mouse_hook.lock() {
+        if let Some(hook) = hook_guard.as_ref() {
+            hook.set_panel_bounds(true, Some(panel_rect));
+        }
     }
+
+    let app_for_main = app.clone();
+    let state_for_main = Arc::clone(&state);
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_for_main.get_webview_window(SUPER_PANEL_LABEL) {
+            if low_mem_enabled {
+                let win_for_mem = window.clone();
+                state_for_main.memory_keeper.notify_will_show(move || {
+                    platform::set_webview_memory_low(&win_for_mem, false);
+                });
+            }
+            let _ = window.set_size(PhysicalSize::new(
+                panel_rect.width as u32,
+                panel_rect.height as u32,
+            ));
+            let _ = window.set_position(PhysicalPosition::new(panel_rect.x, panel_rect.y));
+            let _ = window.emit(EVENT_PANEL_PINNED, false);
+            let _ = window.emit(EVENT_CONTEXT_UPDATED, &context);
+            let _ = window.show();
+            force_focus_window(&window);
+        }
+    });
 }
 
 fn show_super_panel_with_multimodal_result(
@@ -219,64 +362,126 @@ fn show_super_panel_with_multimodal_result(
     context: Option<ContextPayload>,
     result: &ActionExecutionResult,
 ) {
-    let state = app.state::<Arc<AppState>>();
+    let state = Arc::clone(&app.state::<Arc<AppState>>());
     let cursor = context
         .as_ref()
         .map(|c| c.cursor)
         .unwrap_or_else(platform::get_cursor_pos);
 
-    if let Some(ctx) = context {
+    if let Some(ref ctx) = context {
         if let Ok(mut guard) = state.current_context.write() {
             *guard = ctx.clone();
         }
-        if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
-            let _ = window.emit(EVENT_CONTEXT_UPDATED, &ctx);
+    }
+
+    let low_mem_enabled = state
+        .settings
+        .read()
+        .map(|s| s.enable_webview_low_memory)
+        .unwrap_or(false);
+
+    let monitors = platform::enumerate_monitor_work_areas();
+    let placement = compute_panel_position(
+        cursor,
+        PANEL_LOGICAL_WIDTH,
+        PANEL_LOGICAL_HEIGHT,
+        &monitors,
+        PANEL_CURSOR_OFFSET,
+    );
+    let panel_rect = ScreenRect {
+        x: placement.x,
+        y: placement.y,
+        width: placement.width.max(360),
+        height: placement.height.max(280),
+    };
+
+    state
+        .last_shown_ms
+        .store(state.elapsed_ms(), Ordering::SeqCst);
+    if let Ok(hook_guard) = state.mouse_hook.lock() {
+        if let Some(hook) = hook_guard.as_ref() {
+            hook.set_panel_bounds(true, Some(panel_rect));
         }
     }
 
-    if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
-        let win_for_mem = window.clone();
-        state.memory_keeper.notify_will_show(move || {
-            platform::set_webview_memory_low(&win_for_mem, false);
-        });
-        let monitors = platform::enumerate_monitor_work_areas();
-        let placement = compute_panel_position(
-            cursor,
-            PANEL_LOGICAL_WIDTH,
-            PANEL_LOGICAL_HEIGHT,
-            &monitors,
-            PANEL_CURSOR_OFFSET,
-        );
-        let _ = window.set_size(PhysicalSize::new(
-            placement.width.max(360) as u32,
-            placement.height.max(280) as u32,
-        ));
-        let _ = window.set_position(PhysicalPosition::new(placement.x, placement.y));
-        let _ = window.show();
-        let _ = window.set_focus();
-        let _ = window.emit(EVENT_MULTIMODAL_RESULT, result);
-    }
+    let app_for_main = app.clone();
+    let state_for_main = Arc::clone(&state);
+    let result_clone = result.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_for_main.get_webview_window(SUPER_PANEL_LABEL) {
+            if low_mem_enabled {
+                let win_for_mem = window.clone();
+                state_for_main.memory_keeper.notify_will_show(move || {
+                    platform::set_webview_memory_low(&win_for_mem, false);
+                });
+            }
+            if let Some(ctx) = context {
+                let _ = window.emit(EVENT_CONTEXT_UPDATED, &ctx);
+            }
+            let _ = window.set_size(PhysicalSize::new(
+                panel_rect.width as u32,
+                panel_rect.height as u32,
+            ));
+            let _ = window.set_position(PhysicalPosition::new(panel_rect.x, panel_rect.y));
+            let _ = window.show();
+            force_focus_window(&window);
+            let _ = window.emit(EVENT_MULTIMODAL_RESULT, &result_clone);
+        }
+    });
 }
 
 fn hide_super_panel(app: &AppHandle, restore_focus: bool) {
-    let state = app.state::<Arc<AppState>>();
-    if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
-        let _ = window.hide();
-        let win_for_low = window.clone();
-        state.memory_keeper.notify_hidden(move || {
-            platform::set_webview_memory_low(&win_for_low, true);
-        });
-    }
-    if restore_focus {
-        if let Ok(guard) = state.foreground_hwnd.lock() {
-            if let Some(hwnd) = *guard {
-                platform::restore_foreground_window(hwnd);
-            }
+    let state = Arc::clone(&app.state::<Arc<AppState>>());
+    state.panel_pinned.store(false, Ordering::SeqCst);
+    if let Ok(hook_guard) = state.mouse_hook.lock() {
+        if let Some(hook) = hook_guard.as_ref() {
+            hook.set_panel_bounds(false, None);
         }
     }
+
+    let low_mem_enabled = state
+        .settings
+        .read()
+        .map(|s| s.enable_webview_low_memory)
+        .unwrap_or(false);
+    let restore_hwnd = if restore_focus {
+        state.foreground_hwnd.lock().ok().and_then(|g| *g)
+    } else {
+        None
+    };
+
+    let app_for_main = app.clone();
+    let state_for_main = Arc::clone(&state);
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_for_main.get_webview_window(SUPER_PANEL_LABEL) {
+            let _ = window.emit(EVENT_PANEL_PINNED, false);
+            let _ = window.hide();
+            if low_mem_enabled {
+                let win_for_low = window.clone();
+                state_for_main.memory_keeper.notify_hidden(move || {
+                    platform::set_webview_memory_low(&win_for_low, true);
+                });
+            }
+        }
+        if let Some(hwnd) = restore_hwnd {
+            platform::restore_foreground_window(hwnd);
+        }
+    });
+}
+
+fn set_hook_overlay_active(app: &AppHandle, active: bool) {
+    let state = app.state::<Arc<AppState>>();
+    if let Ok(hook_guard) = state.mouse_hook.lock() {
+        if let Some(hook) = hook_guard.as_ref() {
+            hook.set_overlay_active(active);
+        }
+    };
 }
 
 fn close_window_if_open(app: &AppHandle, label: &str) {
+    if matches!(label, SNIP_OVERLAY_LABEL | EYEDROPPER_OVERLAY_LABEL) {
+        set_hook_overlay_active(app, false);
+    }
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.close();
     }
@@ -322,6 +527,9 @@ fn launch_fullscreen_overlay(
         bounds.width.max(320) as u32,
         bounds.height.max(240) as u32,
     ));
+    if matches!(label, SNIP_OVERLAY_LABEL | EYEDROPPER_OVERLAY_LABEL) {
+        set_hook_overlay_active(app, true);
+    }
     let _ = window.show();
     let _ = window.set_focus();
     Ok(())
@@ -428,6 +636,32 @@ fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
         return;
     }
 
+    if cmd.trigger_panel {
+        let app_clone = app.clone();
+        let state_arc = Arc::clone(&state);
+        std::thread::Builder::new()
+            .name("omni-cli-trigger".to_string())
+            .spawn(move || {
+                let extra = state_arc
+                    .settings
+                    .read()
+                    .map(|s| s.extra_terminal_blacklist.clone())
+                    .unwrap_or_default();
+                let captured =
+                    platform::capture_context_for_trigger(TriggerSource::Cli, cursor, &extra);
+                if captured.suppressed_by_uac {
+                    return;
+                }
+                show_super_panel_with_context(
+                    &app_clone,
+                    captured.payload,
+                    captured.foreground_hwnd,
+                );
+            })
+            .ok();
+        return;
+    }
+
     if !cmd.context_files.is_empty() || cmd.open_panel {
         show_super_panel_with_context(app, payload, None);
     }
@@ -466,6 +700,9 @@ async fn get_bootstrap_state(
         settings,
         home_dir: state.home_dir.to_string_lossy().into_owned(),
         actions_path: state.actions_path.to_string_lossy().into_owned(),
+        ahk_detected: platform::is_autohotkey_running(),
+        panel_pinned: state.panel_pinned.load(Ordering::Relaxed),
+        autostart_enabled: platform::check_autostart_enabled(),
     })
 }
 
@@ -505,6 +742,59 @@ async fn execute_panel_action(
 #[tauri::command]
 fn hide_panel_and_restore_focus(app: AppHandle) {
     hide_super_panel(&app, true);
+}
+
+#[tauri::command]
+fn set_panel_pinned(app: AppHandle, pinned: bool, state: tauri::State<'_, Arc<AppState>>) -> bool {
+    state.panel_pinned.store(pinned, Ordering::SeqCst);
+    let _ = app.emit(EVENT_PANEL_PINNED, pinned);
+    pinned
+}
+
+#[tauri::command]
+fn update_trigger_settings(
+    app: AppHandle,
+    request: UpdateTriggerSettingsRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ActionsConfig, String> {
+    mutate_and_persist_action_settings(&app, &state, |cfg| {
+        if let Some(v) = request.long_right_click_enabled {
+            cfg.settings.long_right_click_enabled = v;
+        }
+        if let Some(v) = request.middle_click_enabled {
+            cfg.settings.middle_click_enabled = v;
+        }
+        if let Some(v) = request.double_tap_ctrl_enabled {
+            cfg.settings.double_tap_ctrl_enabled = v;
+        }
+        if let Some(v) = request.auto_hide_on_blur {
+            cfg.settings.auto_hide_on_blur = v;
+        }
+        if let Some(ref s) = request.side_button_trigger {
+            cfg.settings.side_button_trigger = s.trim().to_ascii_lowercase();
+        }
+    })
+}
+
+#[tauri::command]
+fn create_start_menu_shortcut_cmd() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
+    platform::create_start_menu_shortcut(&exe.to_string_lossy())
+}
+
+#[tauri::command]
+fn set_autostart_enabled_cmd(
+    enabled: bool,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
+    let next = platform::set_autostart_enabled(&exe.to_string_lossy(), enabled)?;
+    if let Ok(guard) = state.tray_toggles.lock() {
+        if let Some(items) = guard.as_ref() {
+            let _ = items.autostart.set_checked(next);
+        }
+    }
+    Ok(next)
 }
 
 #[tauri::command]
@@ -558,6 +848,7 @@ fn update_local_settings(
         .map_err(|_| "settings lock poisoned".to_string())?;
     current.theme = settings.theme;
     current.vault_path = settings.vault_path;
+    current.enable_webview_low_memory = settings.enable_webview_low_memory;
     current.webview_low_memory_delay_secs = settings.webview_low_memory_delay_secs;
     current.extra_terminal_blacklist = settings.extra_terminal_blacklist;
 
@@ -1300,6 +1591,14 @@ async fn open_pdf_in_vlm(
 }
 
 fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let state = app.state::<Arc<AppState>>();
+    let init_settings = state
+        .actions
+        .read()
+        .map(|c| c.settings.clone())
+        .unwrap_or_default();
+    let autostart_now = platform::check_autostart_enabled();
+
     let open_item = MenuItem::with_id(app, "open_panel", "打开超级面板", true, None::<&str>)?;
     let snip_item =
         MenuItem::with_id(app, "start_snip", "智能吸框截图 / 贴图", true, None::<&str>)?;
@@ -1312,6 +1611,55 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let edit_actions =
         MenuItem::with_id(app, "edit_actions", "编辑 actions.yaml", true, None::<&str>)?;
+
+    let toggle_long_right = CheckMenuItem::with_id(
+        app,
+        "toggle_long_right_click",
+        "长按右键唤起（与 AHK 右键滚轮冲突时可关）",
+        true,
+        init_settings.long_right_click_enabled,
+        None::<&str>,
+    )?;
+    let toggle_middle = CheckMenuItem::with_id(
+        app,
+        "toggle_middle_click",
+        "鼠标中键唤起",
+        true,
+        init_settings.middle_click_enabled,
+        None::<&str>,
+    )?;
+    let toggle_double_ctrl = CheckMenuItem::with_id(
+        app,
+        "toggle_double_tap_ctrl",
+        "双击 Ctrl 唤起（零鼠标冲突）",
+        true,
+        init_settings.double_tap_ctrl_enabled,
+        None::<&str>,
+    )?;
+    let toggle_auto_hide = CheckMenuItem::with_id(
+        app,
+        "toggle_auto_hide_blur",
+        "点击窗口外自动关闭",
+        true,
+        init_settings.auto_hide_on_blur,
+        None::<&str>,
+    )?;
+
+    let create_start_menu = MenuItem::with_id(
+        app,
+        "create_start_menu",
+        "创建开始菜单快捷方式（支持开始搜索）",
+        true,
+        None::<&str>,
+    )?;
+    let toggle_autostart = CheckMenuItem::with_id(
+        app,
+        "toggle_autostart",
+        "开机自启动",
+        true,
+        autostart_now,
+        None::<&str>,
+    )?;
     let install_ctx = MenuItem::with_id(
         app,
         "install_context_menu",
@@ -1329,6 +1677,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let probe_bridge = MenuItem::with_id(app, "probe_bridge", "重启桥接探测", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出万能助手", true, None::<&str>)?;
 
     let menu = Menu::with_items(
@@ -1339,13 +1688,30 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             &color_item,
             &edit_actions,
             &sep1,
+            &toggle_long_right,
+            &toggle_middle,
+            &toggle_double_ctrl,
+            &toggle_auto_hide,
+            &sep2,
+            &create_start_menu,
+            &toggle_autostart,
             &install_ctx,
             &uninstall_ctx,
             &probe_bridge,
-            &sep2,
+            &sep3,
             &quit_item,
         ],
     )?;
+
+    if let Ok(mut guard) = state.tray_toggles.lock() {
+        *guard = Some(TrayToggleItems {
+            long_right_click: toggle_long_right,
+            middle_click: toggle_middle,
+            double_tap_ctrl: toggle_double_ctrl,
+            auto_hide_blur: toggle_auto_hide,
+            autostart: toggle_autostart,
+        });
+    }
 
     let mut builder = TrayIconBuilder::with_id("omni-tray")
         .tooltip("万能助手 (OmniAssistant) — 常驻运行中")
@@ -1369,7 +1735,9 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     window_sec,
                     &extra,
                 );
-                show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
+                if !captured.suppressed_by_uac {
+                    show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
+                }
             }
             "start_snip" => {
                 let app_clone = app.clone();
@@ -1426,6 +1794,132 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 let state = app.state::<Arc<AppState>>();
                 let _ = ensure_default_actions_yaml(&state.actions_path);
                 let _ = platform::open_file_in_default_editor(&state.actions_path);
+            }
+            "toggle_long_right_click" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let res = mutate_and_persist_action_settings(app, &state, |cfg| {
+                    cfg.settings.long_right_click_enabled = !cfg.settings.long_right_click_enabled;
+                });
+                let toast = match res {
+                    Ok(cfg) => ToastPayload {
+                        ok: true,
+                        message: if cfg.settings.long_right_click_enabled {
+                            "已开启长按右键唤起".into()
+                        } else {
+                            "已关闭长按右键唤起（与 AHK 右键滚轮零冲突，可用中键 / 双击 Ctrl / Alt+Q）"
+                                .into()
+                        },
+                    },
+                    Err(e) => ToastPayload {
+                        ok: false,
+                        message: format!("切换长按右键设置失败: {e}"),
+                    },
+                };
+                let _ = app.emit(EVENT_ACTION_TOAST, toast);
+            }
+            "toggle_middle_click" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let res = mutate_and_persist_action_settings(app, &state, |cfg| {
+                    cfg.settings.middle_click_enabled = !cfg.settings.middle_click_enabled;
+                });
+                if let Ok(cfg) = res {
+                    let _ = app.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: if cfg.settings.middle_click_enabled {
+                                "已开启鼠标中键唤起".into()
+                            } else {
+                                "已关闭鼠标中键唤起".into()
+                            },
+                        },
+                    );
+                }
+            }
+            "toggle_double_tap_ctrl" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let res = mutate_and_persist_action_settings(app, &state, |cfg| {
+                    cfg.settings.double_tap_ctrl_enabled = !cfg.settings.double_tap_ctrl_enabled;
+                });
+                if let Ok(cfg) = res {
+                    let _ = app.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: if cfg.settings.double_tap_ctrl_enabled {
+                                "已开启双击 Ctrl 唤起".into()
+                            } else {
+                                "已关闭双击 Ctrl 唤起".into()
+                            },
+                        },
+                    );
+                }
+            }
+            "toggle_auto_hide_blur" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let res = mutate_and_persist_action_settings(app, &state, |cfg| {
+                    cfg.settings.auto_hide_on_blur = !cfg.settings.auto_hide_on_blur;
+                });
+                if let Ok(cfg) = res {
+                    let _ = app.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: if cfg.settings.auto_hide_on_blur {
+                                "已开启点击窗口外自动关闭".into()
+                            } else {
+                                "已关闭点击窗口外自动关闭（仅 Esc 或点关闭按钮隐藏）".into()
+                            },
+                        },
+                    );
+                }
+            }
+            "create_start_menu" => {
+                let res = std::env::current_exe()
+                    .map_err(|e| e.to_string())
+                    .and_then(|exe| platform::create_start_menu_shortcut(&exe.to_string_lossy()));
+                let toast = match res {
+                    Ok(p) => ToastPayload {
+                        ok: true,
+                        message: format!("已创建开始菜单快捷方式：{p}"),
+                    },
+                    Err(e) => ToastPayload {
+                        ok: false,
+                        message: format!("创建开始菜单快捷方式失败: {e}"),
+                    },
+                };
+                let _ = app.emit(EVENT_ACTION_TOAST, toast);
+            }
+            "toggle_autostart" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let next_desired = !platform::check_autostart_enabled();
+                let res = std::env::current_exe()
+                    .map_err(|e| e.to_string())
+                    .and_then(|exe| {
+                        platform::set_autostart_enabled(&exe.to_string_lossy(), next_desired)
+                    });
+                let toast = match res {
+                    Ok(enabled) => {
+                        if let Ok(guard) = state.tray_toggles.lock() {
+                            if let Some(items) = guard.as_ref() {
+                                let _ = items.autostart.set_checked(enabled);
+                            }
+                        }
+                        ToastPayload {
+                            ok: true,
+                            message: if enabled {
+                                "已开启开机自启动".into()
+                            } else {
+                                "已取消开机自启动".into()
+                            },
+                        }
+                    }
+                    Err(e) => ToastPayload {
+                        ok: false,
+                        message: format!("切换开机自启失败: {e}"),
+                    },
+                };
+                let _ = app.emit(EVENT_ACTION_TOAST, toast);
             }
             "install_context_menu" => {
                 let res = std::env::current_exe()
@@ -1502,7 +1996,9 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     window_sec,
                     &extra,
                 );
-                show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
+                if !captured.suppressed_by_uac {
+                    show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
+                }
             }
         });
 
@@ -1532,7 +2028,9 @@ pub fn run() {
         tracing::warn!("falling back to built-in actions config: {err}");
         crate::core::actions::default_actions_config()
     });
+    let initial_auto_hide = initial_actions.settings.auto_hide_on_blur;
     let initial_settings = load_or_create_settings(&settings_path);
+    let initial_low_mem = initial_settings.enable_webview_low_memory;
     let memory_keeper = WebViewMemoryKeeper::new(initial_settings.webview_low_memory_delay_secs);
     let clipboard_monitor = platform::start_clipboard_monitor();
 
@@ -1566,6 +2064,11 @@ pub fn run() {
         mouse_hook: Mutex::new(None),
         clipboard_monitor,
         _watcher: Mutex::new(None),
+        app_start: Instant::now(),
+        last_shown_ms: AtomicU64::new(0),
+        panel_pinned: AtomicBool::new(false),
+        auto_hide_on_blur: AtomicBool::new(initial_auto_hide),
+        tray_toggles: Mutex::new(None),
     });
 
     let app_state_for_setup = Arc::clone(&state);
@@ -1583,13 +2086,23 @@ pub fn run() {
                     3,
                     &[],
                 );
-                show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
+                if !captured.suppressed_by_uac {
+                    show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
+                }
             }
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state == ShortcutState::Pressed {
+                        if let Some(win) = app.get_webview_window(SUPER_PANEL_LABEL) {
+                            if win.is_visible().unwrap_or(false)
+                                && win.is_focused().unwrap_or(false)
+                            {
+                                hide_super_panel(app, true);
+                                return;
+                            }
+                        }
                         let state = app.state::<Arc<AppState>>();
                         let window_sec = state
                             .actions
@@ -1606,11 +2119,13 @@ pub fn run() {
                             window_sec,
                             &extra,
                         );
-                        show_super_panel_with_context(
-                            app,
-                            captured.payload,
-                            captured.foreground_hwnd,
-                        );
+                        if !captured.suppressed_by_uac {
+                            show_super_panel_with_context(
+                                app,
+                                captured.payload,
+                                captured.foreground_hwnd,
+                            );
+                        }
                     }
                 })
                 .build(),
@@ -1619,9 +2134,27 @@ pub fn run() {
         .on_window_event(|window, event| {
             let label = window.label();
             if label == SUPER_PANEL_LABEL {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    hide_super_panel(window.app_handle(), false);
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        hide_super_panel(window.app_handle(), false);
+                    }
+                    WindowEvent::Focused(false) => {
+                        let state = window.app_handle().state::<Arc<AppState>>();
+                        let auto_hide = state.auto_hide_on_blur.load(Ordering::Relaxed);
+                        let pinned = state.panel_pinned.load(Ordering::Relaxed);
+                        let elapsed = state
+                            .elapsed_ms()
+                            .saturating_sub(state.last_shown_ms.load(Ordering::Relaxed));
+                        if auto_hide && !pinned && elapsed >= BLUR_HIDE_GRACE_MS {
+                            hide_super_panel(window.app_handle(), false);
+                        }
+                    }
+                    _ => {}
+                }
+            } else if matches!(label, SNIP_OVERLAY_LABEL | EYEDROPPER_OVERLAY_LABEL) {
+                if let WindowEvent::Destroyed = event {
+                    set_hook_overlay_active(window.app_handle(), false);
                 }
             } else if label.starts_with("pin-") {
                 if let WindowEvent::Destroyed = event {
@@ -1660,6 +2193,15 @@ pub fn run() {
                     activation.cursor,
                     &extra,
                 );
+                if captured.suppressed_by_uac {
+                    return;
+                }
+                if captured.is_own_window {
+                    if activation.source == TriggerSource::DoubleTapCtrl {
+                        hide_super_panel(&app_for_hook, true);
+                    }
+                    return;
+                }
                 show_super_panel_with_context(
                     &app_for_hook,
                     captured.payload,
@@ -1682,16 +2224,7 @@ pub fn run() {
             match spawn_actions_watcher(
                 app_state_for_setup.actions_path.clone(),
                 move |new_cfg| {
-                    let gesture_cfg = gesture_config_from_actions(&new_cfg);
-                    if let Ok(mut guard) = state_for_watch.actions.write() {
-                        *guard = new_cfg.clone();
-                    }
-                    if let Ok(hook_guard) = state_for_watch.mouse_hook.lock() {
-                        if let Some(hook) = hook_guard.as_ref() {
-                            hook.update_config(gesture_cfg);
-                        }
-                    }
-                    let _ = app_for_watch.emit(EVENT_ACTIONS_UPDATED, &new_cfg);
+                    apply_actions_config_update(&app_for_watch, &state_for_watch, new_cfg);
                 },
                 move |err_msg| {
                     tracing::warn!("actions.yaml hot-reload rejected: {err_msg}");
@@ -1718,11 +2251,13 @@ pub fn run() {
                 let _ = app_for_bridge.emit(EVENT_BRIDGE_UPDATED, &summary);
             });
 
-            if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
-                let win_for_low = window.clone();
-                app_state_for_setup.memory_keeper.notify_hidden(move || {
-                    platform::set_webview_memory_low(&win_for_low, true);
-                });
+            if initial_low_mem {
+                if let Some(window) = app.get_webview_window(SUPER_PANEL_LABEL) {
+                    let win_for_low = window.clone();
+                    app_state_for_setup.memory_keeper.notify_hidden(move || {
+                        platform::set_webview_memory_low(&win_for_low, true);
+                    });
+                }
             }
 
             let cli_cmd = CliCommand::parse_args(std::env::args().skip(1));
@@ -1736,6 +2271,10 @@ pub fn run() {
             get_bootstrap_state,
             execute_panel_action,
             hide_panel_and_restore_focus,
+            set_panel_pinned,
+            update_trigger_settings,
+            create_start_menu_shortcut_cmd,
+            set_autostart_enabled_cmd,
             open_external_url,
             open_actions_yaml,
             probe_bridge_health,

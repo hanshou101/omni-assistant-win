@@ -29,9 +29,13 @@ import type {
 const PREVIEW_ACTIONS_CONFIG: ActionsConfig = {
   version: 1,
   settings: {
+    longRightClickEnabled: true,
     longRightClickMs: 260,
     longRightClickMoveTolerancePx: 8,
     middleClickEnabled: true,
+    doubleTapCtrlEnabled: true,
+    sideButtonTrigger: "none",
+    autoHideOnBlur: true,
     clipboardHotkey: "Alt+Q",
     clipboardAutoPasteWindowSec: 3,
     urlMaxEncodedChars: 1800,
@@ -54,7 +58,8 @@ const PREVIEW_ACTIONS_CONFIG: ActionsConfig = {
       id: "dual-ai-compare",
       name: "双引擎对比 (Google AI + Perplexity)",
       description: "并发打开 Google AI (udm=50) 与 Perplexity 交叉对照",
-      prefix: "vs",
+      prefix: "dual",
+      aliases: ["vs"],
       icon: "columns",
       layer: "L1",
       pinToSuperPanel: true,
@@ -68,8 +73,9 @@ const PREVIEW_ACTIONS_CONFIG: ActionsConfig = {
     {
       id: "obsidian-buerguo",
       name: "查《不贰过》",
-      description: "在面板内即时检索个人避坑条目，未命中可一键转 Google AI",
-      prefix: "bg",
+      description: "在面板内即时检索个人避坑条目（拼音首字母 beg，兼容旧别名 bg），未命中可一键转 Google AI",
+      prefix: "beg",
+      aliases: ["bg"],
       icon: "book",
       layer: "L2",
       pinToSuperPanel: true,
@@ -258,6 +264,9 @@ export function App({ api: injectedApi }: AppProps) {
 
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
+  const [panelPinned, setPanelPinned] = useState(false);
+  const [ahkDetected, setAhkDetected] = useState(false);
+  const [ahkTipDismissed, setAhkTipDismissed] = useState(false);
 
   const showToast = useCallback((ok: boolean, message: string) => {
     setToast({ ok, message });
@@ -355,6 +364,8 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
+          setAhkDetected(Boolean(boot.ahkDetected));
+          setPanelPinned(Boolean(boot.panelPinned));
         } catch (err) {
           if (active) showToast(false, `初始化状态加载失败: ${String(err)}`);
         }
@@ -384,6 +395,9 @@ export function App({ api: injectedApi }: AppProps) {
         }),
         api.onMultimodalResult((res) => {
           applyExecutionResult(null, res);
+        }),
+        api.onPanelPinned((pinned) => {
+          setPanelPinned(pinned);
         }),
       ]);
       unlisteners.push(...subs);
@@ -503,9 +517,39 @@ export function App({ api: injectedApi }: AppProps) {
     [api, showToast],
   );
 
+  const handleTogglePin = useCallback(async () => {
+    const next = !panelPinned;
+    setPanelPinned(next);
+    if (injectedApi || isTauriRuntime()) {
+      try {
+        const applied = await api.setPanelPinned(next);
+        setPanelPinned(applied);
+      } catch (err) {
+        showToast(false, `切换固定状态失败: ${String(err)}`);
+      }
+    }
+  }, [api, injectedApi, panelPinned, showToast]);
+
+  const handleDisableLongRightClick = useCallback(async () => {
+    try {
+      const nextCfg = await api.updateTriggerSettings({ longRightClickEnabled: false });
+      setActionsConfig(nextCfg);
+      setAhkTipDismissed(true);
+      showToast(true, "已关闭长按右键唤起，与 AHK 右键滚轮零冲突（可用中键 / 双击 Ctrl / Alt+Q）");
+    } catch (err) {
+      showToast(false, `关闭长按右键失败: ${String(err)}`);
+    }
+  }, [api, showToast]);
+
   // Global keyboard handling inside Super Panel
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        void handleTogglePin();
+        return;
+      }
+
       if (e.key === "Escape") {
         e.preventDefault();
         if (subpanel) {
@@ -550,7 +594,7 @@ export function App({ api: injectedApi }: AppProps) {
         setSelectedIndex(0);
       }
     },
-    [activeTab, api, executeSelected, funnel.flatItems.length, runActionById, subpanel],
+    [activeTab, api, executeSelected, funnel.flatItems.length, handleTogglePin, runActionById, subpanel],
   );
 
   const handleProbeBridge = async () => {
@@ -594,9 +638,23 @@ export function App({ api: injectedApi }: AppProps) {
 
   let runningFlatIdx = 0;
 
+  const autoHideOnBlur = actionsConfig.settings.autoHideOnBlur !== false;
+  const showAhkConflictHint =
+    ahkDetected && !ahkTipDismissed && actionsConfig.settings.longRightClickEnabled !== false;
+
   return (
     <main className="super-panel" onKeyDown={handleKeyDown}>
-      <ContextBanner context={context} onCopyPixel={(hex) => void handleCopyText(hex, `色值 ${hex}`)} />
+      <ContextBanner
+        context={context}
+        pinned={panelPinned}
+        autoHideOnBlur={autoHideOnBlur}
+        showAhkConflictHint={showAhkConflictHint}
+        onCopyPixel={(hex) => void handleCopyText(hex, `色值 ${hex}`)}
+        onTogglePin={() => void handleTogglePin()}
+        onClose={() => void api.hidePanelAndRestoreFocus()}
+        onDisableLongRightClick={() => void handleDisableLongRightClick()}
+        onDismissAhkHint={() => setAhkTipDismissed(true)}
+      />
 
       {!subpanel && (
         <>
@@ -609,7 +667,7 @@ export function App({ api: injectedApi }: AppProps) {
               className="search-input"
               type="text"
               aria-label="搜索动作或输入前缀指令"
-              placeholder="搜索动作、拼音首字母，或输入 ai <词> / bg <词> / ocr / snip 直达…"
+              placeholder="搜索动作、拼音首字母，或输入 ai <词> / beg <词> / ocr / snip 直达…"
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);

@@ -13,7 +13,9 @@
 .PARAMETER AddDefenderExclusion
     可选：尝试把 InstallDir 与运行目录 "$env:LOCALAPPDATA\OmniAssistant" 加入 Windows Defender 排除项（需管理员权限）。
 .PARAMETER CreateDesktopShortcut
-    可选：在桌面创建「万能助手」快捷方式。
+    可选：在桌面创建「万能助手」快捷方式（默认不创建，避免占满桌面）。
+.PARAMETER NoStartMenuShortcut
+    可选：跳过创建开始菜单快捷方式（默认自动在开始菜单创建，确保 Windows 开始搜索可搜到「万能助手」与「OmniAssistant」）。
 .PARAMETER Launch
     安装或更新完成后自动启动程序。
 #>
@@ -25,6 +27,7 @@ param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "OmniAssistant\app"),
     [switch]$AddDefenderExclusion,
     [switch]$CreateDesktopShortcut,
+    [switch]$NoStartMenuShortcut,
     [switch]$Launch
 )
 
@@ -148,6 +151,21 @@ try {
     Copy-Item -Path $downloadedExe -Destination $destExe -Force
     Write-Step "便携版已就位：${destExe}"
 
+    if (-not $NoStartMenuShortcut) {
+        $startPrograms = [Environment]::GetFolderPath("Programs")
+        $startDir = Join-Path $startPrograms "万能助手"
+        New-Item -ItemType Directory -Force -Path $startDir | Out-Null
+        $startLnkPath = Join-Path $startDir "万能助手 OmniAssistant.lnk"
+        $shell = New-Object -ComObject WScript.Shell
+        $startShortcut = $shell.CreateShortcut($startLnkPath)
+        $startShortcut.TargetPath = $destExe
+        $startShortcut.WorkingDirectory = $InstallDir
+        $startShortcut.IconLocation = "${destExe},0"
+        $startShortcut.Description = "万能助手 (OmniAssistant) — Windows 超级面板与多模态效率引擎"
+        $startShortcut.Save()
+        Write-Step "已创建开始菜单快捷方式（支持开始搜索「万能助手」/「OmniAssistant」）：${startLnkPath}"
+    }
+
     if ($CreateDesktopShortcut) {
         $desktop = [Environment]::GetFolderPath("Desktop")
         $lnkPath = Join-Path $desktop "万能助手 OmniAssistant.lnk"
@@ -155,6 +173,7 @@ try {
         $shortcut = $shell.CreateShortcut($lnkPath)
         $shortcut.TargetPath = $destExe
         $shortcut.WorkingDirectory = $InstallDir
+        $shortcut.IconLocation = "${destExe},0"
         $shortcut.Description = "万能助手 (OmniAssistant) Windows 超级面板"
         $shortcut.Save()
         Write-Step "已创建桌面快捷方式：${lnkPath}"
@@ -168,9 +187,10 @@ try {
     Write-Host ""
     Write-Host "安装 / 更新完成！后续提示：" -ForegroundColor Green
     Write-Host "  1. 程序位置：${destExe}"
-    Write-Host "  2. 配置目录：${StateDir} (actions.yaml / settings.json / bridge.json)"
-    Write-Host "  3. 默认触发：任意窗口长按右键 (>=260ms) / 鼠标中键 / Alt+Q 剪贴板自动带入"
-    Write-Host "  4. Win10 右键菜单：右键系统托盘图标 -> 安装 Win10 原生右键菜单（免管理员权限）"
+    Write-Host "  2. 开始菜单：已自动注册快捷方式，按 Win 键搜「万能助手」或「OmniAssistant」即可启动"
+    Write-Host "  3. 配置目录：${StateDir} (actions.yaml / settings.json / bridge.json)"
+    Write-Host "  4. 默认触发：鼠标中键 / 双击 Ctrl / Alt+Q / 长按右键（如与 AHK 右键滚轮冲突，托盘右键可一键关闭长按右键）"
+    Write-Host "  5. Win10 右键菜单：右键系统托盘图标 -> 安装 Win10 原生右键菜单（免管理员权限）"
 } finally {
     if (Test-Path $tempDir) {
         Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue

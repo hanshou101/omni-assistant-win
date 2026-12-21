@@ -38,8 +38,25 @@ export function actionMatchesContext(action: ActionItem, kind: ContextKind): boo
   return action.contexts.length === 0 || action.contexts.includes(kind);
 }
 
+export function effectivePrefixes(action: ActionItem): string[] {
+  const out: string[] = [];
+  const pushUnique = (raw?: string) => {
+    const t = raw?.trim().toLowerCase();
+    if (t && !out.includes(t)) out.push(t);
+  };
+  pushUnique(action.prefix);
+  if (action.aliases) {
+    for (const a of action.aliases) pushUnique(a);
+  }
+  // Smooth v0.1.1 -> v0.1.2 compatibility: older actions.yaml using `bg` still supports intuitive `beg`.
+  if (action.kind === "obsidian_buerguo") {
+    pushUnique("beg");
+  }
+  return out;
+}
+
 /**
- * Detect prefix command syntax such as `ai rust tauri`, `bg git rebase`, `ocr`, or `vlm`.
+ * Detect prefix command syntax such as `ai rust tauri`, `beg git rebase`, legacy `bg git rebase`, `ocr`, or `vlm`.
  */
 export function detectPrefixDispatch(
   actions: ActionItem[],
@@ -51,7 +68,7 @@ export function detectPrefixDispatch(
   const [, rawPrefix, rawArg] = match;
   const prefixLower = rawPrefix.toLowerCase();
   const action = actions.find(
-    (a) => a.enabled !== false && a.prefix?.toLowerCase() === prefixLower,
+    (a) => a.enabled !== false && effectivePrefixes(a).includes(prefixLower),
   );
   if (!action) return null;
   return {
@@ -101,13 +118,13 @@ export function buildActionFunnel(
 
     const scored = tabFiltered
       .map((action, index) => {
-        const prefixScore = action.prefix
-          ? action.prefix.toLowerCase() === trimmed.toLowerCase()
-            ? 140
-            : action.prefix.toLowerCase().startsWith(trimmed.toLowerCase())
-              ? 110
-              : 0
-          : 0;
+        const prefixes = effectivePrefixes(action);
+        const qLower = trimmed.toLowerCase();
+        const prefixScore = prefixes.includes(qLower)
+          ? 140
+          : prefixes.some((p) => p.startsWith(qLower))
+            ? 110
+            : 0;
         const nameScore = fuzzyScore(action.name, trimmed);
         const idScore = fuzzyScore(action.id, trimmed);
         const descScore = action.description

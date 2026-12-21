@@ -23,6 +23,7 @@ import type {
   SnipSessionSnapshot,
   StandaloneVlmConfig,
   StartVlmStreamRequest,
+  UpdateTriggerSettingsRequest,
   VlmConfigStatus,
   VlmStreamEvent,
 } from "../types/protocol";
@@ -34,6 +35,7 @@ export const EVENT_BRIDGE_UPDATED = "omni://bridge-updated";
 export const EVENT_ACTION_TOAST = "omni://action-toast";
 export const EVENT_VLM_STREAM_CHUNK = "omni://vlm-stream-chunk";
 export const EVENT_MULTIMODAL_RESULT = "omni://multimodal-result";
+export const EVENT_PANEL_PINNED = "omni://panel-pinned";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -43,6 +45,10 @@ export interface OmniBridgeApi {
   getBootstrapState(): Promise<BootstrapState>;
   executePanelAction(request: ExecuteActionRequest): Promise<ActionExecutionResult>;
   hidePanelAndRestoreFocus(): Promise<void>;
+  setPanelPinned(pinned: boolean): Promise<boolean>;
+  updateTriggerSettings(request: UpdateTriggerSettingsRequest): Promise<ActionsConfig>;
+  createStartMenuShortcut(): Promise<string>;
+  setAutostartEnabled(enabled: boolean): Promise<boolean>;
   openExternalUrl(url: string): Promise<void>;
   openActionsYaml(): Promise<void>;
   probeBridgeHealth(): Promise<BridgeStatusSummary>;
@@ -89,6 +95,7 @@ export interface OmniBridgeApi {
   onActionToast(cb: (toast: { ok: boolean; message: string }) => void): Promise<UnlistenFn>;
   onVlmStreamChunk(cb: (event: VlmStreamEvent) => void): Promise<UnlistenFn>;
   onMultimodalResult(cb: (result: ActionExecutionResult) => void): Promise<UnlistenFn>;
+  onPanelPinned(cb: (pinned: boolean) => void): Promise<UnlistenFn>;
 }
 
 const noopUnlisten: UnlistenFn = () => {};
@@ -99,6 +106,11 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     executePanelAction: (request) =>
       invoke<ActionExecutionResult>("execute_panel_action", { request }),
     hidePanelAndRestoreFocus: () => invoke<void>("hide_panel_and_restore_focus"),
+    setPanelPinned: (pinned) => invoke<boolean>("set_panel_pinned", { pinned }),
+    updateTriggerSettings: (request) =>
+      invoke<ActionsConfig>("update_trigger_settings", { request }),
+    createStartMenuShortcut: () => invoke<string>("create_start_menu_shortcut_cmd"),
+    setAutostartEnabled: (enabled) => invoke<boolean>("set_autostart_enabled_cmd", { enabled }),
     openExternalUrl: (url) => invoke<void>("open_external_url", { url }),
     openActionsYaml: () => invoke<void>("open_actions_yaml"),
     probeBridgeHealth: () => invoke<BridgeStatusSummary>("probe_bridge_health"),
@@ -109,6 +121,7 @@ export function createTauriBridgeApi(): OmniBridgeApi {
         settings: {
           theme: settings.theme,
           vaultPath: settings.vaultPath,
+          enableWebviewLowMemory: Boolean(settings.enableWebviewLowMemory),
           webviewLowMemoryDelaySecs: settings.webviewLowMemoryDelaySecs,
           extraTerminalBlacklist: settings.extraTerminalBlacklist,
         },
@@ -179,6 +192,10 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onMultimodalResult: (cb) =>
       isTauriRuntime()
         ? listen<ActionExecutionResult>(EVENT_MULTIMODAL_RESULT, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onPanelPinned: (cb) =>
+      isTauriRuntime()
+        ? listen<boolean>(EVENT_PANEL_PINNED, (e) => cb(e.payload))
         : Promise.resolve(noopUnlisten),
   };
 }
