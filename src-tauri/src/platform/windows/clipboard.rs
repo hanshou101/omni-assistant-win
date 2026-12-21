@@ -29,7 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::core::protocol::{
-    decode_dib_to_rgba, encode_rgba_to_png, FileEntry, ImageContext, ImageSource,
+    decode_dib_to_rgba, encode_rgba_to_dib, encode_rgba_to_png, FileEntry, ImageContext,
+    ImageSource,
 };
 
 pub enum ClipboardSnapshot {
@@ -441,4 +442,58 @@ fn read_dib_image_locked(format: u32) -> Option<ImageContext> {
             source: ImageSource::Clipboard,
         })
     }
+}
+
+/// Read raw RGBA8 pixels directly from the live OS clipboard (`CF_DIBV5` / `CF_DIB`).
+pub fn read_clipboard_image_rgba() -> Option<(u32, u32, Vec<u8>)> {
+    let _guard = ClipboardGuard::open().ok()?;
+    for fmt in [CF_DIBV5.0 as u32, CF_DIB.0 as u32] {
+        if unsafe { IsClipboardFormatAvailable(fmt) }.is_ok() {
+            unsafe {
+                let Ok(handle) = GetClipboardData(fmt) else {
+                    continue;
+                };
+                let hglobal = HGLOBAL(handle.0);
+                let size = GlobalSize(hglobal);
+                if size < 40 {
+                    continue;
+                }
+                let ptr = GlobalLock(hglobal) as *const u8;
+                if ptr.is_null() {
+                    continue;
+                }
+                let dib_bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+                let _ = GlobalUnlock(hglobal);
+                if let Ok(decoded) = decode_dib_to_rgba(&dib_bytes) {
+                    return Some(decoded);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Write an RGBA8 image into the Windows OS clipboard as a standard 32bpp `CF_DIB` bitmap.
+pub fn write_clipboard_dib_image(width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    let dib = encode_rgba_to_dib(width, height, rgba)?;
+    let _guard = ClipboardGuard::open()?;
+
+    unsafe {
+        EmptyClipboard().map_err(|e| format!("EmptyClipboard 失败: {e}"))?;
+        let hglobal =
+            GlobalAlloc(GMEM_MOVEABLE, dib.len()).map_err(|e| format!("GlobalAlloc 失败: {e}"))?;
+        let dst = GlobalLock(hglobal) as *mut u8;
+        if dst.is_null() {
+            let _ = GlobalFree(Some(hglobal));
+            return Err("GlobalLock 失败".to_string());
+        }
+        std::ptr::copy_nonoverlapping(dib.as_ptr(), dst, dib.len());
+        let _ = GlobalUnlock(hglobal);
+
+        if let Err(e) = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(hglobal.0))) {
+            let _ = GlobalFree(Some(hglobal));
+            return Err(format!("SetClipboardData(CF_DIB) 失败: {e}"));
+        }
+    }
+    Ok(())
 }

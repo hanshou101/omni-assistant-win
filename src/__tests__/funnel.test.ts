@@ -64,10 +64,20 @@ const SAMPLE_CONFIG: ActionsConfig = {
       prefix: "ocr",
       icon: "scan",
       layer: "L1",
-      pinToSuperPanel: false,
+      pinToSuperPanel: true,
       contexts: ["image", "files", "empty"],
       kind: "ocr_local",
-      extensionSlot: "wave2.ocr_local",
+    },
+    {
+      id: "media-transcribe-slot",
+      name: "音视频转写与多模态扩展槽",
+      prefix: "tr",
+      icon: "waveform",
+      layer: "L1",
+      pinToSuperPanel: false,
+      contexts: ["files", "audio", "video"],
+      kind: "file_process",
+      extensionSlot: "multimodal.media_transcribe",
     },
   ],
 };
@@ -102,14 +112,17 @@ describe("3-tier funnel & prefix dispatch", () => {
     expect(funnel.flatItems.some((a) => a.id === "win-copy-path")).toBe(false);
   });
 
-  it("places Wave 2 slots in a dedicated group for files context", () => {
+  it("surfaces active multimodal actions alongside extension pipelines for files context", () => {
     const funnel = buildActionFunnel(SAMPLE_CONFIG, "files", "");
-    expect(funnel.groups.map((g) => g.id)).toEqual(["pinned", "wave2"]);
-    expect(funnel.groups[0].items[0].id).toBe("win-copy-path");
-    expect(funnel.groups[1].items[0].id).toBe("ocr-local-slot");
+    expect(funnel.groups.map((g) => g.id)).toEqual(["pinned", "multimodal"]);
+    expect(funnel.groups[0].items.map((a) => a.id)).toEqual(["win-copy-path", "ocr-local-slot"]);
+    expect(funnel.groups[1].items[0].id).toBe("media-transcribe-slot");
   });
 
-  it("supports pinyin search across all actions", () => {
+  it("supports multimodal filter tab and pinyin search across all actions", () => {
+    const mm = buildActionFunnel(SAMPLE_CONFIG, "text", "", "multimodal");
+    expect(mm.flatItems.map((a) => a.id)).toEqual(["ocr-local-slot", "media-transcribe-slot"]);
+
     const funnel = buildActionFunnel(SAMPLE_CONFIG, "empty", "beg");
     expect(funnel.flatItems.map((a) => a.id)).toContain("obsidian-buerguo");
   });

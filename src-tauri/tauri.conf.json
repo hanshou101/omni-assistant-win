@@ -15,10 +15,10 @@
       {
         "label": "super-panel",
         "title": "万能助手",
-        "width": 560,
-        "height": 480,
-        "minWidth": 420,
-        "minHeight": 320,
+        "width": 620,
+        "height": 540,
+        "minWidth": 460,
+        "minHeight": 360,
         "resizable": false,
         "decorations": false,
         "transparent": false,
@@ -30,7 +30,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: asset: https://asset.localhost; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; img-src 'self' data: blob: asset: https://asset.localhost; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

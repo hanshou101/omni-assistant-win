@@ -1,7 +1,20 @@
-import type { ActionItem, ActionsConfig, ContextKind } from "../types/protocol";
+import type { ActionItem, ActionKind, ActionsConfig, ContextKind } from "../types/protocol";
 import { fuzzyScore } from "./pinyin";
 
-export type PanelFilterTab = "all" | "L1" | "L2" | "wave2";
+export type PanelFilterTab = "all" | "L1" | "L2" | "multimodal";
+
+export const MULTIMODAL_KINDS = new Set<ActionKind>([
+  "ocr_local",
+  "vlm_ask",
+  "snip_pin",
+  "qr_decode",
+  "color_pick",
+  "file_process",
+]);
+
+export function isMultimodalAction(action: ActionItem): boolean {
+  return MULTIMODAL_KINDS.has(action.kind);
+}
 
 export interface PrefixDispatch {
   action: ActionItem;
@@ -10,7 +23,7 @@ export interface PrefixDispatch {
 }
 
 export interface FunnelGroup {
-  id: "prefix" | "pinned" | "recommended" | "wave2" | "search";
+  id: "prefix" | "pinned" | "recommended" | "multimodal" | "search";
   label: string;
   items: ActionItem[];
 }
@@ -26,7 +39,7 @@ export function actionMatchesContext(action: ActionItem, kind: ContextKind): boo
 }
 
 /**
- * Detect prefix command syntax such as `ai rust tauri` or `bg git rebase`.
+ * Detect prefix command syntax such as `ai rust tauri`, `bg git rebase`, `ocr`, or `vlm`.
  */
 export function detectPrefixDispatch(
   actions: ActionItem[],
@@ -48,10 +61,10 @@ export function detectPrefixDispatch(
 
 /**
  * 3-tier Super Panel funnel:
- * - Instant prefix command (`ai <term>`, `bg <term>`, etc.)
+ * - Instant prefix command (`ai <term>`, `bg <term>`, `vlm <prompt>`, etc.)
  * - Tier 1: Pinned high-frequency actions matching context
  * - Tier 2: Context-recommended L1/L2 actions
- * - Tier 3: Wave 2 multimodal slots & fuzzy/pinyin full-catalog search
+ * - Tier 3: Multimodal toolkit & extension slots + fuzzy/pinyin full-catalog search
  */
 export function buildActionFunnel(
   config: ActionsConfig,
@@ -60,9 +73,9 @@ export function buildActionFunnel(
   tab: PanelFilterTab = "all",
 ): FunnelResult {
   const tabFiltered = config.actions.filter((a) => {
-    if (tab === "L1") return a.layer === "L1" && !a.extensionSlot;
+    if (tab === "L1") return a.layer === "L1" && !isMultimodalAction(a);
     if (tab === "L2") return a.layer === "L2";
-    if (tab === "wave2") return Boolean(a.extensionSlot);
+    if (tab === "multimodal") return isMultimodalAction(a);
     return true;
   });
 
@@ -94,7 +107,9 @@ export function buildActionFunnel(
           : 0;
         const nameScore = fuzzyScore(action.name, trimmed);
         const idScore = fuzzyScore(action.id, trimmed);
-        const descScore = action.description ? Math.floor(fuzzyScore(action.description, trimmed) * 0.7) : 0;
+        const descScore = action.description
+          ? Math.floor(fuzzyScore(action.description, trimmed) * 0.7)
+          : 0;
         const best = Math.max(prefixScore, nameScore, idScore, descScore);
         if (best <= 0) return null;
 
@@ -108,20 +123,21 @@ export function buildActionFunnel(
     const items = scored.map((s) => s.action);
     return {
       prefixDispatch: null,
-      groups: items.length > 0 ? [{ id: "search", label: `匹配动作 (${items.length})`, items }] : [],
+      groups:
+        items.length > 0 ? [{ id: "search", label: `匹配动作 (${items.length})`, items }] : [],
       flatItems: items,
     };
   }
 
   // Empty query -> structured 3-tier funnel
   const candidates =
-    tab === "wave2"
+    tab === "multimodal"
       ? tabFiltered
       : tabFiltered.filter((a) => actionMatchesContext(a, contextKind));
 
   const pinned = candidates.filter((a) => a.pinToSuperPanel && !a.extensionSlot);
   const recommended = candidates.filter((a) => !a.pinToSuperPanel && !a.extensionSlot);
-  const wave2 = candidates.filter((a) => Boolean(a.extensionSlot));
+  const slots = candidates.filter((a) => Boolean(a.extensionSlot));
 
   const groups: FunnelGroup[] = [];
   if (pinned.length > 0) {
@@ -130,8 +146,8 @@ export function buildActionFunnel(
   if (recommended.length > 0) {
     groups.push({ id: "recommended", label: "上下文推荐", items: recommended });
   }
-  if (wave2.length > 0) {
-    groups.push({ id: "wave2", label: "Wave 2 多模态扩展槽", items: wave2 });
+  if (slots.length > 0) {
+    groups.push({ id: "multimodal", label: "多模态扩展管线", items: slots });
   }
 
   return {

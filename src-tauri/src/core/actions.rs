@@ -306,70 +306,75 @@ actions:
     commandId: "life-cockpit:open-dashboard"
 
   - id: color-pick-cursor
-    name: "复制游标像素色值"
-    description: "直接复制当前触发位置预探到的 HEX 色值（Wave 2 将支持放大镜取色）"
+    name: "屏幕放大镜取色器"
+    description: "启动 11×11 局部像素放大镜实时取色（HEX / RGB / HSL），单击即复制"
     prefix: "col"
     icon: "palette"
     layer: L1
-    pinToSuperPanel: false
+    pinToSuperPanel: true
     contexts: ["empty", "window", "image", "color"]
     kind: color_pick
-    extensionSlot: "wave2.color_pick"
 
   - id: ocr-local-slot
     name: "离线 OCR 提取文字"
-    description: "Wave 2 扩展槽：Win10 原生 Windows.Media.Ocr 离线识字"
+    description: "Win10 原生 Windows.Media.Ocr 离线秒识（支持剪贴板/图片/框选），一键联动 udm=50/不贰过/VLM"
     prefix: "ocr"
     icon: "scan"
     layer: L1
-    pinToSuperPanel: false
-    contexts: ["image", "files", "empty"]
+    pinToSuperPanel: true
+    contexts: ["image", "files", "empty", "window"]
     kind: ocr_local
-    extensionSlot: "wave2.ocr_local"
 
   - id: vlm-ask-slot
     name: "AI 看图问答 / 公式转 Markdown"
-    description: "Wave 2 扩展槽：多模态 VLM 流式看图气泡"
+    description: "多模态 VLM 流式气泡（优先继承 Obsidian AI 配置，支持报错解释/表格/LaTeX/翻译/PDF）"
     prefix: "vlm"
     icon: "eye"
     layer: L1
-    pinToSuperPanel: false
-    contexts: ["image", "files"]
+    pinToSuperPanel: true
+    contexts: ["image", "files", "text"]
     kind: vlm_ask
-    extensionSlot: "wave2.vlm_ask"
 
   - id: snip-pin-slot
     name: "智能吸框截图并贴图"
-    description: "Wave 2 扩展槽：消费 UIA targetRect 智能吸框与屏幕贴图 Pin"
+    description: "UIA ElementFromPoint 智能吸框 + 自由拖选截图，一键置顶贴图 Pin / OCR / AI / 二维码"
     prefix: "snip"
     icon: "scissors"
     layer: L1
-    pinToSuperPanel: false
-    contexts: ["empty", "window", "image"]
+    pinToSuperPanel: true
+    contexts: ["empty", "window", "image", "text", "files"]
     kind: snip_pin
-    extensionSlot: "wave2.snip_pin"
 
   - id: qr-decode-slot
     name: "离线二维码识别"
-    description: "Wave 2 扩展槽：离线解析图像或剪贴板二维码"
+    description: "纯 Rust rqrr 离线毫秒多码扫描（支持剪贴板/图片/框选与深色反色二维码）"
     prefix: "qr"
     icon: "qrcode"
     layer: L1
-    pinToSuperPanel: false
-    contexts: ["image", "files", "empty"]
+    pinToSuperPanel: true
+    contexts: ["image", "files", "empty", "window"]
     kind: qr_decode
-    extensionSlot: "wave2.qr_decode"
 
   - id: file-process-slot
-    name: "图片压缩 / 转 WebP / 多模态处理"
-    description: "Wave 2 扩展槽：本地文件格式转换与音视频/PDF 处理管线"
+    name: "多模态文件快处理 (图片压缩 / WebP / PDF 速览)"
+    description: "图片无损/有损压缩、转 WebP、转 Base64 Data URI、PDF 速览送 VLM 与一键归档 Vault"
     prefix: "fp"
     icon: "sliders"
     layer: L1
-    pinToSuperPanel: false
+    pinToSuperPanel: true
     contexts: ["files", "image"]
     kind: file_process
-    extensionSlot: "wave2.file_process"
+
+  - id: media-transcribe-slot
+    name: "音视频转写与多模态扩展槽"
+    description: "面向 .mp3/.wav/.m4a/.mp4 的可扩展转写管线（一键对接本地 Whisper / 云端语音与多模态 API）"
+    prefix: "tr"
+    icon: "waveform"
+    layer: L1
+    pinToSuperPanel: false
+    contexts: ["files", "audio", "video"]
+    kind: file_process
+    extensionSlot: "multimodal.media_transcribe"
 "#;
 
 pub fn default_actions_config() -> ActionsConfig {

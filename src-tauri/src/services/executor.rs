@@ -1,11 +1,27 @@
-use std::path::PathBuf;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use image::ImageFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::core::actions::{ActionItem, ActionKind, ActionsConfig};
 use crate::core::bridge_models::{BuErGuoHit, InboxRequest};
-use crate::core::protocol::ContextPayload;
+use crate::core::file_processor::{
+    inspect_multimodal_file, inspect_pdf_file, mime_from_extension, MultimodalFileInspect,
+    PdfQuickInfo,
+};
+use crate::core::multimodal_router::{route_context_modality, MultimodalRouteHint};
+use crate::core::ocr::OcrResultPayload;
+use crate::core::protocol::{encode_rgba_to_png, ContextPayload, FileCategory};
+use crate::core::qr::{decode_qr_from_rgba, QrScanResult};
+use crate::core::settings::LocalSettings;
 use crate::core::url_template::{expand_url_template, UrlExpansionOutcome};
+use crate::core::vlm::{
+    builtin_vlm_presets, resolve_vlm_config, status_from_resolved, VlmConfigStatus, VlmPreset,
+};
 use crate::platform;
 use crate::services::bridge_client::BridgeClient;
 
@@ -48,14 +64,168 @@ pub enum ActionExecutionResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
-    Wave2ExtensionSlot {
-        slot: String,
-        #[serde(rename = "actionName")]
-        action_name: String,
-        message: String,
-        #[serde(rename = "pixelHex", skip_serializing_if = "Option::is_none")]
-        pixel_hex: Option<String>,
+    OcrResult {
+        result: OcrResultPayload,
     },
+    QrResult {
+        result: QrScanResult,
+    },
+    OpenVlmBubble {
+        #[serde(rename = "configStatus")]
+        config_status: VlmConfigStatus,
+        presets: Vec<VlmPreset>,
+        #[serde(rename = "initialPrompt", skip_serializing_if = "Option::is_none")]
+        initial_prompt: Option<String>,
+        #[serde(rename = "imageDataUrl", skip_serializing_if = "Option::is_none")]
+        image_data_url: Option<String>,
+        #[serde(rename = "imageTempPath", skip_serializing_if = "Option::is_none")]
+        image_temp_path: Option<String>,
+        #[serde(rename = "mediaMime", skip_serializing_if = "Option::is_none")]
+        media_mime: Option<String>,
+        #[serde(rename = "mediaLabel", skip_serializing_if = "Option::is_none")]
+        media_label: Option<String>,
+        #[serde(rename = "pdfInfo", skip_serializing_if = "Option::is_none")]
+        pdf_info: Option<PdfQuickInfo>,
+    },
+    FileProcessPanel {
+        inspect: MultimodalFileInspect,
+        #[serde(rename = "routeHint")]
+        route_hint: MultimodalRouteHint,
+        #[serde(rename = "hasMediaTranscribe")]
+        has_media_transcribe: bool,
+        #[serde(
+            rename = "mediaTranscribeProvider",
+            skip_serializing_if = "Option::is_none"
+        )]
+        media_transcribe_provider: Option<String>,
+        #[serde(
+            rename = "mediaTranscribeEndpoint",
+            skip_serializing_if = "Option::is_none"
+        )]
+        media_transcribe_endpoint: Option<String>,
+        #[serde(
+            rename = "mediaTranscribeModel",
+            skip_serializing_if = "Option::is_none"
+        )]
+        media_transcribe_model: Option<String>,
+    },
+    LaunchOverlay {
+        /// `"snip"` or `"eyedropper"`
+        overlay: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        message: String,
+    },
+}
+
+/// Loaded RGBA image resolved from context (`image` -> selected image file -> live clipboard).
+pub struct ResolvedImageInput {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub data_url: String,
+    pub temp_path: Option<String>,
+    pub source_label: String,
+}
+
+pub fn load_image_from_path(path: &Path) -> Result<ResolvedImageInput, String> {
+    let bytes =
+        fs::read(path).map_err(|e| format!("读取图片文件失败 ({}): {e}", path.display()))?;
+    let dyn_img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("解码图片失败 ({}): {e}", path.display()))?;
+    let rgba_img = dyn_img.to_rgba8();
+    let (width, height) = rgba_img.dimensions();
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png");
+    let mime = mime_from_extension(ext);
+    let data_url = if matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        format!("data:{mime};base64,{}", BASE64_STANDARD.encode(&bytes))
+    } else {
+        let mut png_buf = Vec::new();
+        dyn_img
+            .write_to(&mut Cursor::new(&mut png_buf), ImageFormat::Png)
+            .map_err(|e| format!("转码 PNG 预览失败: {e}"))?;
+        format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png_buf))
+    };
+    let label = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("图片文件")
+        .to_string();
+
+    Ok(ResolvedImageInput {
+        width,
+        height,
+        rgba: rgba_img.into_raw(),
+        data_url,
+        temp_path: Some(path.to_string_lossy().into_owned()),
+        source_label: format!("文件 · {label}"),
+    })
+}
+
+pub fn resolve_image_from_context_or_clipboard(
+    context: &ContextPayload,
+) -> Result<Option<ResolvedImageInput>, String> {
+    // 1) Explicit ContextPayload.image
+    if let Some(ref img_ctx) = context.image {
+        if let Some(ref tp) = img_ctx.temp_path {
+            let p = Path::new(tp);
+            if p.exists() {
+                let mut loaded = load_image_from_path(p)?;
+                loaded.source_label = format!("上下文图像 ({:?})", img_ctx.source);
+                return Ok(Some(loaded));
+            }
+        }
+        if let Some(ref b64) = img_ctx.base64 {
+            let raw_b64 = b64
+                .split_once(",")
+                .map(|(_, right)| right)
+                .unwrap_or(b64.as_str());
+            let decoded = BASE64_STANDARD
+                .decode(raw_b64)
+                .map_err(|e| format!("解码上下文 base64 图像失败: {e}"))?;
+            let dyn_img = image::load_from_memory(&decoded)
+                .map_err(|e| format!("解析上下文图像失败: {e}"))?;
+            let rgba_img = dyn_img.to_rgba8();
+            let (width, height) = rgba_img.dimensions();
+            let data_url = format!("data:{};base64,{raw_b64}", img_ctx.mime);
+            return Ok(Some(ResolvedImageInput {
+                width,
+                height,
+                rgba: rgba_img.into_raw(),
+                data_url,
+                temp_path: None,
+                source_label: format!("上下文图像 ({:?})", img_ctx.source),
+            }));
+        }
+    }
+
+    // 2) Selected image file in ContextPayload.files
+    if let Some(files) = context.files.as_ref() {
+        if let Some(img_file) = files.iter().find(|f| f.category == FileCategory::Image) {
+            return Ok(Some(load_image_from_path(Path::new(&img_file.path))?));
+        }
+    }
+
+    // 3) Live OS clipboard bitmap
+    if let Some((w, h, rgba)) = platform::read_clipboard_image_rgba() {
+        let png = encode_rgba_to_png(w, h, &rgba)?;
+        let temp_path = std::env::temp_dir().join("omni-assistant-live-clipboard.png");
+        let _ = fs::write(&temp_path, &png);
+        let data_url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png));
+        return Ok(Some(ResolvedImageInput {
+            width: w,
+            height: h,
+            rgba,
+            data_url,
+            temp_path: Some(temp_path.to_string_lossy().into_owned()),
+            source_label: "剪贴板图像".into(),
+        }));
+    }
+
+    Ok(None)
 }
 
 pub async fn execute_action(
@@ -63,7 +233,7 @@ pub async fn execute_action(
     context: &ContextPayload,
     req: &ExecuteActionRequest,
     bridge: &BridgeClient,
-    fallback_vault_path: Option<&PathBuf>,
+    local_settings: &LocalSettings,
     target_window_hwnd: Option<isize>,
 ) -> ActionExecutionResult {
     let Some(action) = config.actions.iter().find(|a| a.id == req.action_id) else {
@@ -73,6 +243,8 @@ pub async fn execute_action(
             copied_text: None,
         };
     };
+
+    let fallback_vault_path = local_settings.vault_path.as_ref().map(PathBuf::from);
 
     let effective_text = req
         .override_text
@@ -108,52 +280,207 @@ pub async fn execute_action(
         ),
         ActionKind::WinSystem => execute_win_system(action, context, target_window_hwnd),
         ActionKind::ObsidianInbox => {
-            execute_obsidian_inbox(effective_text, context, bridge, fallback_vault_path).await
+            execute_obsidian_inbox(
+                effective_text,
+                context,
+                bridge,
+                fallback_vault_path.as_ref(),
+            )
+            .await
         }
         ActionKind::ObsidianBuerguo => execute_obsidian_buerguo(effective_text, bridge).await,
         ActionKind::ObsidianArchive => execute_obsidian_archive(context, bridge).await,
         ActionKind::ObsidianCockpit => execute_obsidian_cockpit(action, bridge).await,
-        ActionKind::ColorPick => {
-            if let Some(hex) = context.pixel_hex.as_deref() {
-                match platform::write_clipboard_text(hex) {
-                    Ok(()) => ActionExecutionResult::Message {
-                        ok: true,
-                        message: format!("已复制游标像素色值 {hex}"),
-                        copied_text: Some(hex.to_string()),
-                    },
-                    Err(e) => ActionExecutionResult::Message {
-                        ok: false,
-                        message: format!("复制色值失败: {e}"),
-                        copied_text: None,
-                    },
+        ActionKind::OcrLocal => execute_ocr_local(context),
+        ActionKind::VlmAsk => {
+            execute_vlm_ask(context, effective_text, bridge, local_settings).await
+        }
+        ActionKind::SnipPin => ActionExecutionResult::LaunchOverlay {
+            overlay: "snip".into(),
+            mode: Some("toolbar".into()),
+            message: "正在启动 UIA 智能吸框截图遮罩…".into(),
+        },
+        ActionKind::QrDecode => execute_qr_decode(context),
+        ActionKind::ColorPick => ActionExecutionResult::LaunchOverlay {
+            overlay: "eyedropper".into(),
+            mode: None,
+            message: "正在启动屏幕放大镜取色器…".into(),
+        },
+        ActionKind::FileProcess => execute_file_process(context, local_settings),
+    }
+}
+
+fn execute_ocr_local(context: &ContextPayload) -> ActionExecutionResult {
+    match resolve_image_from_context_or_clipboard(context) {
+        Ok(Some(input)) => {
+            match platform::run_native_ocr_rgba(
+                input.width,
+                input.height,
+                &input.rgba,
+                None,
+                &input.source_label,
+            ) {
+                Ok(mut payload) => {
+                    payload.image_data_url = Some(input.data_url);
+                    payload.image_temp_path = input.temp_path;
+                    ActionExecutionResult::OcrResult { result: payload }
                 }
-            } else {
-                ActionExecutionResult::Wave2ExtensionSlot {
-                    slot: action
-                        .extension_slot
-                        .clone()
-                        .unwrap_or_else(|| "wave2.color_pick".into()),
-                    action_name: action.name.clone(),
-                    message: "当前上下文未采集到像素色值（Wave 2 将支持实时放大镜取色）".into(),
-                    pixel_hex: None,
-                }
+                Err(err) => ActionExecutionResult::Message {
+                    ok: false,
+                    message: err,
+                    copied_text: None,
+                },
             }
         }
-        ActionKind::OcrLocal
-        | ActionKind::VlmAsk
-        | ActionKind::SnipPin
-        | ActionKind::QrDecode
-        | ActionKind::FileProcess => ActionExecutionResult::Wave2ExtensionSlot {
-            slot: action
-                .extension_slot
-                .clone()
-                .unwrap_or_else(|| format!("wave2.{:?}", action.kind).to_ascii_lowercase()),
-            action_name: action.name.clone(),
-            message: format!(
-                "「{}」已接入 Wave 2 多模态扩展槽位，将在 Wave 2 启用完整能力",
-                action.name
-            ),
-            pixel_hex: context.pixel_hex.clone(),
+        Ok(None) => ActionExecutionResult::LaunchOverlay {
+            overlay: "snip".into(),
+            mode: Some("ocr".into()),
+            message: "未检测到剪贴板或选中图片，已切入屏幕框选 OCR 模式".into(),
+        },
+        Err(err) => ActionExecutionResult::Message {
+            ok: false,
+            message: err,
+            copied_text: None,
+        },
+    }
+}
+
+async fn execute_vlm_ask(
+    context: &ContextPayload,
+    effective_text: &str,
+    bridge: &BridgeClient,
+    local_settings: &LocalSettings,
+) -> ActionExecutionResult {
+    let bridge_ai = bridge.fetch_ai_config().await.ok();
+    let config_status = match resolve_vlm_config(bridge_ai.as_ref(), local_settings.vlm.as_ref()) {
+        Ok(resolved) => status_from_resolved(&resolved),
+        Err(unconfigured) => unconfigured,
+    };
+
+    // Check if user selected a PDF file first
+    if let Some(pdf_file) = context
+        .files
+        .as_ref()
+        .and_then(|files| files.iter().find(|f| f.category == FileCategory::Pdf))
+    {
+        let pdf_info = inspect_pdf_file(Path::new(&pdf_file.path)).ok();
+        return ActionExecutionResult::OpenVlmBubble {
+            config_status,
+            presets: builtin_vlm_presets(),
+            initial_prompt: if effective_text.is_empty() {
+                Some("请提炼这份 PDF 文档的核心观点、关键结论和行动要点。".into())
+            } else {
+                Some(effective_text.to_string())
+            },
+            image_data_url: None,
+            image_temp_path: Some(pdf_file.path.clone()),
+            media_mime: Some("application/pdf".into()),
+            media_label: Some(format!("PDF · {}", pdf_file.name)),
+            pdf_info,
+        };
+    }
+
+    // Check image from context / selected file / clipboard
+    if let Ok(Some(img)) = resolve_image_from_context_or_clipboard(context) {
+        return ActionExecutionResult::OpenVlmBubble {
+            config_status,
+            presets: builtin_vlm_presets(),
+            initial_prompt: if effective_text.is_empty() {
+                None
+            } else {
+                Some(effective_text.to_string())
+            },
+            image_data_url: Some(img.data_url),
+            image_temp_path: img.temp_path,
+            media_mime: Some("image/png".into()),
+            media_label: Some(img.source_label),
+            pdf_info: None,
+        };
+    }
+
+    // Fallback: text-only AI bubble (e.g., longTextFallback = "vlm_or_ai_bubble")
+    ActionExecutionResult::OpenVlmBubble {
+        config_status,
+        presets: builtin_vlm_presets(),
+        initial_prompt: if effective_text.is_empty() {
+            None
+        } else {
+            Some(effective_text.to_string())
+        },
+        image_data_url: None,
+        image_temp_path: None,
+        media_mime: None,
+        media_label: Some("文本 AI 气泡".into()),
+        pdf_info: None,
+    }
+}
+
+fn execute_qr_decode(context: &ContextPayload) -> ActionExecutionResult {
+    match resolve_image_from_context_or_clipboard(context) {
+        Ok(Some(input)) => {
+            match decode_qr_from_rgba(input.width, input.height, &input.rgba, &input.source_label) {
+                Ok(result) => ActionExecutionResult::QrResult { result },
+                Err(err) => ActionExecutionResult::Message {
+                    ok: false,
+                    message: err,
+                    copied_text: None,
+                },
+            }
+        }
+        Ok(None) => ActionExecutionResult::LaunchOverlay {
+            overlay: "snip".into(),
+            mode: Some("qr".into()),
+            message: "未检测到图片，已切入屏幕框选识别二维码模式".into(),
+        },
+        Err(err) => ActionExecutionResult::Message {
+            ok: false,
+            message: err,
+            copied_text: None,
+        },
+    }
+}
+
+fn execute_file_process(
+    context: &ContextPayload,
+    local_settings: &LocalSettings,
+) -> ActionExecutionResult {
+    let route_hint = route_context_modality(context);
+    let target_path = route_hint
+        .primary_file_path
+        .clone()
+        .or_else(|| {
+            context
+                .files
+                .as_ref()
+                .and_then(|f| f.first())
+                .map(|f| f.path.clone())
+        })
+        .or_else(|| context.image.as_ref().and_then(|i| i.temp_path.clone()));
+
+    let Some(path_str) = target_path else {
+        return ActionExecutionResult::Message {
+            ok: false,
+            message: "请先在桌面/资源管理器选中图片、PDF 或音视频文件，或先截图再处理".into(),
+            copied_text: None,
+        };
+    };
+
+    match inspect_multimodal_file(Path::new(&path_str)) {
+        Ok(inspect) => {
+            let safe = local_settings.to_safe_view();
+            ActionExecutionResult::FileProcessPanel {
+                inspect,
+                route_hint,
+                has_media_transcribe: safe.has_media_transcribe,
+                media_transcribe_provider: safe.media_transcribe_provider,
+                media_transcribe_endpoint: safe.media_transcribe_endpoint,
+                media_transcribe_model: safe.media_transcribe_model,
+            }
+        }
+        Err(err) => ActionExecutionResult::Message {
+            ok: false,
+            message: err,
+            copied_text: None,
         },
     }
 }
@@ -476,14 +803,21 @@ async fn execute_obsidian_archive(
     context: &ContextPayload,
     bridge: &BridgeClient,
 ) -> ActionExecutionResult {
-    let Some(first) = context.files.as_ref().and_then(|list| list.first()) else {
+    let source_path = context
+        .files
+        .as_ref()
+        .and_then(|list| list.first())
+        .map(|f| f.path.clone())
+        .or_else(|| context.image.as_ref().and_then(|i| i.temp_path.clone()));
+
+    let Some(path) = source_path else {
         return ActionExecutionResult::Message {
             ok: false,
-            message: "请先在桌面或资源管理器选中要归档的文件".into(),
+            message: "请先在桌面或资源管理器选中要归档的文件，或先截图".into(),
             copied_text: None,
         };
     };
-    match bridge.archive_file(&first.path, None).await {
+    match bridge.archive_file(&path, None).await {
         Ok(resp) if resp.ok => {
             let wiki_link = resp.wiki_link.clone();
             if let Some(ref link) = wiki_link {

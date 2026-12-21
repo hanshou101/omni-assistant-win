@@ -1,7 +1,9 @@
 pub mod clipboard;
 pub mod foreground;
 pub mod mouse_hook;
+pub mod ocr;
 pub mod registry;
+pub mod screen_capture;
 pub mod shell_windows;
 pub mod system_actions;
 pub mod uia_probe;

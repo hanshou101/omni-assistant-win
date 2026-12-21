@@ -379,6 +379,51 @@ pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8
     Ok(buf)
 }
 
+/// Pure-Rust encoder producing a standard Windows 32bpp bottom-up `CF_DIB` (`BITMAPINFOHEADER` + BGRA pixels)
+/// suitable for `SetClipboardData(CF_DIB, ...)`.
+pub fn encode_rgba_to_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("cannot encode empty image to DIB".into());
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "DIB dimensions overflow".to_string())?;
+    if rgba.len() < expected {
+        return Err(format!(
+            "RGBA buffer too small for {width}x{height}: {} < {expected}",
+            rgba.len()
+        ));
+    }
+
+    let image_size = expected as u32;
+    let mut dib = vec![0u8; 40 + expected];
+    // BITMAPINFOHEADER (40 bytes)
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes()); // biSize
+    dib[4..8].copy_from_slice(&(width as i32).to_le_bytes()); // biWidth
+    dib[8..12].copy_from_slice(&(height as i32).to_le_bytes()); // biHeight (>0 = bottom-up)
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+    dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // biBitCount
+    dib[16..20].copy_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
+    dib[20..24].copy_from_slice(&image_size.to_le_bytes()); // biSizeImage
+
+    let row_bytes = (width as usize) * 4;
+    for row in 0..height as usize {
+        let src_row = (height as usize) - 1 - row;
+        let src_line = &rgba[src_row * row_bytes..(src_row + 1) * row_bytes];
+        let dst_line = &mut dib[40 + row * row_bytes..40 + (row + 1) * row_bytes];
+        for col in 0..width as usize {
+            let s = col * 4;
+            dst_line[s] = src_line[s + 2]; // B
+            dst_line[s + 1] = src_line[s + 1]; // G
+            dst_line[s + 2] = src_line[s]; // R
+            dst_line[s + 3] = src_line[s + 3]; // A
+        }
+    }
+
+    Ok(dib)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +513,11 @@ mod tests {
 
         let png_bytes = encode_rgba_to_png(w, h, &rgba).unwrap();
         assert_eq!(&png_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+
+        let re_dib = encode_rgba_to_dib(w, h, &rgba).unwrap();
+        let (rw, rh, re_rgba) = decode_dib_to_rgba(&re_dib).unwrap();
+        assert_eq!((rw, rh), (2, 1));
+        assert_eq!(re_rgba, rgba);
     }
 
     proptest! {
