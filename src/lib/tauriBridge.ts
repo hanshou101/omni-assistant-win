@@ -15,14 +15,20 @@ import type {
   LocalSettings,
   MediaTranscribeConfig,
   MultimodalFileInspect,
+  ObsidianVaultInfo,
   OcrResultPayload,
   PinImagePayload,
   PixelMagnifierPatch,
+  PluginSyncResult,
   QrScanResult,
   ScreenRect,
   SnipSessionSnapshot,
   StandaloneVlmConfig,
   StartVlmStreamRequest,
+  SyncObsidianPluginRequest,
+  UpdateApplyResult,
+  UpdateCheckResult,
+  UpdateProgressEvent,
   UpdateTriggerSettingsRequest,
   VlmConfigStatus,
   VlmStreamEvent,
@@ -36,6 +42,8 @@ export const EVENT_ACTION_TOAST = "omni://action-toast";
 export const EVENT_VLM_STREAM_CHUNK = "omni://vlm-stream-chunk";
 export const EVENT_MULTIMODAL_RESULT = "omni://multimodal-result";
 export const EVENT_PANEL_PINNED = "omni://panel-pinned";
+export const EVENT_UPDATE_AVAILABLE = "omni://update-available";
+export const EVENT_UPDATE_PROGRESS = "omni://update-progress";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -55,6 +63,11 @@ export interface OmniBridgeApi {
   installContextMenu(): Promise<ContextMenuStatus>;
   uninstallContextMenu(): Promise<ContextMenuStatus>;
   updateLocalSettings(settings: LocalSettings): Promise<LocalSettings>;
+  checkForUpdate(): Promise<UpdateCheckResult>;
+  applyUpdate(): Promise<UpdateApplyResult>;
+  discoverObsidianVaults(): Promise<ObsidianVaultInfo[]>;
+  syncObsidianPlugin(request: SyncObsidianPluginRequest): Promise<PluginSyncResult>;
+  relaunchAsAdmin(): Promise<void>;
   copyToClipboard(text: string): Promise<void>;
 
   // Wave 2 Multimodal commands
@@ -96,6 +109,8 @@ export interface OmniBridgeApi {
   onVlmStreamChunk(cb: (event: VlmStreamEvent) => void): Promise<UnlistenFn>;
   onMultimodalResult(cb: (result: ActionExecutionResult) => void): Promise<UnlistenFn>;
   onPanelPinned(cb: (pinned: boolean) => void): Promise<UnlistenFn>;
+  onUpdateAvailable(cb: (info: UpdateCheckResult) => void): Promise<UnlistenFn>;
+  onUpdateProgress(cb: (progress: UpdateProgressEvent) => void): Promise<UnlistenFn>;
 }
 
 const noopUnlisten: UnlistenFn = () => {};
@@ -121,11 +136,19 @@ export function createTauriBridgeApi(): OmniBridgeApi {
         settings: {
           theme: settings.theme,
           vaultPath: settings.vaultPath,
+          autoCheckUpdate: settings.autoCheckUpdate !== false,
+          autoInstallUpdate: Boolean(settings.autoInstallUpdate),
           enableWebviewLowMemory: Boolean(settings.enableWebviewLowMemory),
           webviewLowMemoryDelaySecs: settings.webviewLowMemoryDelaySecs,
           extraTerminalBlacklist: settings.extraTerminalBlacklist,
         },
       }),
+    checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update_cmd"),
+    applyUpdate: () => invoke<UpdateApplyResult>("apply_update_cmd"),
+    discoverObsidianVaults: () => invoke<ObsidianVaultInfo[]>("discover_obsidian_vaults_cmd"),
+    syncObsidianPlugin: (request) =>
+      invoke<PluginSyncResult>("sync_obsidian_plugin_cmd", { request }),
+    relaunchAsAdmin: () => invoke<void>("relaunch_as_admin_cmd"),
     copyToClipboard: (text) => invoke<void>("copy_to_clipboard", { text }),
 
     runOcrOnContext: (preferredLang, imagePath) =>
@@ -196,6 +219,14 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onPanelPinned: (cb) =>
       isTauriRuntime()
         ? listen<boolean>(EVENT_PANEL_PINNED, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onUpdateAvailable: (cb) =>
+      isTauriRuntime()
+        ? listen<UpdateCheckResult>(EVENT_UPDATE_AVAILABLE, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onUpdateProgress: (cb) =>
+      isTauriRuntime()
+        ? listen<UpdateProgressEvent>(EVENT_UPDATE_PROGRESS, (e) => cb(e.payload))
         : Promise.resolve(noopUnlisten),
   };
 }

@@ -133,7 +133,7 @@ jobs:
           - **完整性校验**：`SHA256SUMS.txt`
 
           ### 核心能力一览
-          1. **超级面板与零冲突原生触发**：鼠标中键 / 双击 `Ctrl` / `Alt+Q` 剪贴板自动带入 / 长按右键（托盘一键开关，支持 `--trigger-panel` 与 AHK 等手势工具零冲突共存） / 可选鼠标侧键 / 点击窗口外部自动关闭 + 一键 📌 固定面板 / Win10 免管理员 `HKCU` 级联右键菜单 / 开始菜单搜索快捷方式 / 终端 `SIGINT` 防护与 UAC 高权限窗口隔离。
+          1. **超级面板、零改脚本兼容 AHK 与内置自动更新**：Raw Input（`RIDEV_INPUTSINK`）＋ `WH_MOUSE_LL` 双通道原生共存 AHK 右键拖动滚轮（右键拖动归 AHK 滚轮、原地长按右键 ≥260ms 唤起超级面板、短按右键仍开原生菜单，无需修改任何 AHK 脚本，并支持一键管理员提权）；鼠标中键 / `Alt+Q` 剪贴板自动带入 / 可选鼠标侧键 / 双击 `Ctrl`（默认关闭，避让微信输入法默认 Ctrl 切中英文）；点击窗口外部自动关闭 + `📌 固定 (Ctrl+P)`；**内置 SHA256 校验自动更新（原子替换自动重启，告别重复跑安装脚本）＋ 自动扫描 Obsidian 仓库一键同步兄弟插件**。
           2. **Win10 原生离线 OCR (`Windows.Media.Ocr`)**：零下载离线秒识（支持剪贴板/图片/框选），一键复制、Google AI (`udm=50`) 搜索、查《不贰过》（前缀 `beg`，兼容旧别名 `bg`）、收入 2A-META 收件箱、转交 VLM 精修公式与表格。
           3. **多模态 VLM 流式气泡**：兼容 OpenAI Vision 与 Gemini Multimodal，优先从 Obsidian 兄弟插件 `GET /api/ai-config` 实时继承 AI 配置（零重复配 Key），离线回退本机 `settings.json`，内置 4 项预设指令与多轮追问。
           4. **UIA 智能吸框截图 + 屏幕置顶贴图 (Pin)**：`IUIAutomation::ElementFromPoint` 智能吸框 + 拖动自由框选，支持置顶贴图（拖动、滚轮缩放、`Ctrl+滚轮` 调透明度、双击关闭、右键二次 OCR/VLM/存盘）。

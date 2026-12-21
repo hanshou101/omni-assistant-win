@@ -7,6 +7,9 @@ pub struct CliCommand {
     /// Designed for external single-authority triggers (e.g. AutoHotkey / mouse gesture tools)
     /// to avoid dual WH_MOUSE_LL hook conflicts.
     pub trigger_panel: bool,
+    /// Optional path to a previous executable renamed to `.old` during self-update; deleted cleanly
+    /// shortly after startup so zero stale update binaries linger.
+    pub cleanup_old_exe: Option<String>,
     pub install_context_menu: bool,
     pub uninstall_context_menu: bool,
 }
@@ -46,6 +49,15 @@ impl CliCommand {
                 }
                 "--trigger-panel" => {
                     cmd.trigger_panel = true;
+                }
+                "--cleanup-old" => {
+                    if let Some(val) = items.get(i + 1) {
+                        if !val.trim().is_empty() {
+                            cmd.cleanup_old_exe = Some(val.clone());
+                        }
+                        i += 2;
+                        continue;
+                    }
                 }
                 "--install-context-menu" => {
                     cmd.install_context_menu = true;

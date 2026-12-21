@@ -40,7 +40,7 @@ use crate::core::qr::{decode_qr_from_rgba, QrScanResult};
 use crate::core::registry_spec::ContextMenuStatus;
 use crate::core::settings::{
     load_or_create_settings, save_settings, LocalSettings, MediaTranscribeConfig,
-    SafeLocalSettingsView, StandaloneVlmConfig,
+    ObsidianPluginSourceConfig, SafeLocalSettingsView, StandaloneVlmConfig,
 };
 use crate::core::snip::SnipMode;
 use crate::core::vlm::{
@@ -58,7 +58,14 @@ use crate::services::executor::{
     ActionExecutionResult, ExecuteActionRequest,
 };
 use crate::services::memory_keeper::WebViewMemoryKeeper;
+use crate::services::plugin_sync::{
+    discover_obsidian_vaults, sync_obsidian_plugin, ObsidianVaultInfo, PluginSyncResult,
+};
 use crate::services::snip_session::{PinImagePayload, SnipSessionSnapshot, SnipSessionStore};
+use crate::services::updater::{
+    check_latest_release, download_verify_and_apply_update, spawn_cleanup_old_exe,
+    UpdateApplyResult, UpdateCheckResult, CURRENT_VERSION,
+};
 use crate::services::vlm_client::VlmClient;
 
 pub const SUPER_PANEL_LABEL: &str = "super-panel";
@@ -77,10 +84,16 @@ pub const EVENT_ACTION_TOAST: &str = "omni://action-toast";
 pub const EVENT_VLM_STREAM_CHUNK: &str = "omni://vlm-stream-chunk";
 pub const EVENT_MULTIMODAL_RESULT: &str = "omni://multimodal-result";
 pub const EVENT_PANEL_PINNED: &str = "omni://panel-pinned";
+pub const EVENT_UPDATE_AVAILABLE: &str = "omni://update-available";
+pub const EVENT_UPDATE_PROGRESS: &str = "omni://update-progress";
 
 /// Grace period (ms) right after showing the panel during which transient Windows focus bounces
 /// do not auto-dismiss the panel.
 const BLUR_HIDE_GRACE_MS: u64 = 220;
+
+/// Shield window (ms) after releasing physical right-button in AHK coexistence mode so an
+/// elevated AHK's unswallowed fallback `Send {RButton}` cannot dismiss our Super Panel.
+const COEXIST_RELEASE_SHIELD_MS: u64 = 380;
 
 pub struct TrayToggleItems {
     pub long_right_click: CheckMenuItem<Wry>,
@@ -88,6 +101,7 @@ pub struct TrayToggleItems {
     pub double_tap_ctrl: CheckMenuItem<Wry>,
     pub auto_hide_blur: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
+    pub update_item: MenuItem<Wry>,
 }
 
 pub struct AppState {
@@ -109,8 +123,11 @@ pub struct AppState {
     pub _watcher: Mutex<Option<ActionsWatcherHandle>>,
     pub app_start: Instant,
     pub last_shown_ms: AtomicU64,
+    pub last_coexist_right_up_ms: AtomicU64,
+    pub last_coexist_refocus_token: AtomicU64,
     pub panel_pinned: AtomicBool,
     pub auto_hide_on_blur: AtomicBool,
+    pub latest_update: RwLock<Option<UpdateCheckResult>>,
     pub tray_toggles: Mutex<Option<TrayToggleItems>>,
 }
 
@@ -118,11 +135,17 @@ impl AppState {
     pub fn elapsed_ms(&self) -> u64 {
         self.app_start.elapsed().as_millis() as u64
     }
+
+    pub fn mark_coexist_right_up(&self) {
+        self.last_coexist_right_up_ms
+            .store(self.elapsed_ms().max(1), Ordering::Release);
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapState {
+    pub app_version: String,
     pub context: ContextPayload,
     pub actions_config: ActionsConfig,
     pub bridge_status: BridgeStatusSummary,
@@ -131,8 +154,13 @@ pub struct BootstrapState {
     pub home_dir: String,
     pub actions_path: String,
     pub ahk_detected: bool,
+    pub ahk_elevated_above_self: bool,
+    pub is_elevated: bool,
+    pub raw_input_active: bool,
     pub panel_pinned: bool,
     pub autostart_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_update: Option<UpdateCheckResult>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -148,11 +176,31 @@ struct UpdateSafeSettingsRequest {
     theme: String,
     #[serde(default)]
     vault_path: Option<String>,
+    #[serde(default = "default_true_req")]
+    auto_check_update: bool,
+    #[serde(default)]
+    auto_install_update: bool,
     #[serde(default)]
     enable_webview_low_memory: bool,
     webview_low_memory_delay_secs: u64,
     #[serde(default)]
     extra_terminal_blacklist: Vec<String>,
+}
+
+fn default_true_req() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncObsidianPluginRequest {
+    vault_path: String,
+    kind: String,
+    location: String,
+    #[serde(default)]
+    auth_token: Option<String>,
+    #[serde(default)]
+    auto_sync_on_startup: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -692,7 +740,16 @@ async fn get_bootstrap_state(
         .map_err(|_| "settings lock poisoned".to_string())?
         .to_safe_view();
 
+    let raw_input_active = state
+        .mouse_hook
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| h.is_raw_input_active()))
+        .unwrap_or(false);
+    let latest_update = state.latest_update.read().ok().and_then(|g| g.clone());
+
     Ok(BootstrapState {
+        app_version: CURRENT_VERSION.to_string(),
         context,
         actions_config,
         bridge_status,
@@ -701,8 +758,12 @@ async fn get_bootstrap_state(
         home_dir: state.home_dir.to_string_lossy().into_owned(),
         actions_path: state.actions_path.to_string_lossy().into_owned(),
         ahk_detected: platform::is_autohotkey_running(),
+        ahk_elevated_above_self: platform::is_autohotkey_elevated_above_self(),
+        is_elevated: platform::is_current_process_elevated(),
+        raw_input_active,
         panel_pinned: state.panel_pinned.load(Ordering::Relaxed),
         autostart_enabled: platform::check_autostart_enabled(),
+        latest_update,
     })
 }
 
@@ -848,6 +909,8 @@ fn update_local_settings(
         .map_err(|_| "settings lock poisoned".to_string())?;
     current.theme = settings.theme;
     current.vault_path = settings.vault_path;
+    current.auto_check_update = settings.auto_check_update;
+    current.auto_install_update = settings.auto_install_update;
     current.enable_webview_low_memory = settings.enable_webview_low_memory;
     current.webview_low_memory_delay_secs = settings.webview_low_memory_delay_secs;
     current.extra_terminal_blacklist = settings.extra_terminal_blacklist;
@@ -857,6 +920,115 @@ fn update_local_settings(
         .memory_keeper
         .set_idle_delay_secs(current.webview_low_memory_delay_secs);
     Ok(current.to_safe_view())
+}
+
+#[tauri::command]
+async fn check_for_update_cmd(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<UpdateCheckResult, String> {
+    let info = check_latest_release().await?;
+    if let Ok(mut slot) = state.latest_update.write() {
+        *slot = Some(info.clone());
+    }
+    if info.has_update {
+        if let Ok(guard) = state.tray_toggles.lock() {
+            if let Some(items) = guard.as_ref() {
+                let _ = items.update_item.set_text(format!(
+                    "✨ 一键更新至 v{}（自动重启）",
+                    info.latest_version
+                ));
+            }
+        }
+        let _ = app.emit(EVENT_UPDATE_AVAILABLE, &info);
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+async fn apply_update_cmd(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<UpdateApplyResult, String> {
+    let home_dir = state.home_dir.clone();
+    let app_for_prog = app.clone();
+    let res = download_verify_and_apply_update(&home_dir, move |prog| {
+        let _ = app_for_prog.emit(EVENT_UPDATE_PROGRESS, &prog);
+    })
+    .await?;
+
+    if res.restarting {
+        let app_exit = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            app_exit.exit(0);
+        });
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn discover_obsidian_vaults_cmd(state: tauri::State<'_, Arc<AppState>>) -> Vec<ObsidianVaultInfo> {
+    let settings_vault = state
+        .settings
+        .read()
+        .ok()
+        .and_then(|s| s.vault_path.clone());
+    let bridge_vault = state
+        .bridge_status
+        .read()
+        .ok()
+        .and_then(|b| b.vault_path.clone());
+    discover_obsidian_vaults(&[bridge_vault, settings_vault])
+}
+
+#[tauri::command]
+async fn sync_obsidian_plugin_cmd(
+    request: SyncObsidianPluginRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PluginSyncResult, String> {
+    let existing_token = state.settings.read().ok().and_then(|s| {
+        s.obsidian_plugin_source
+            .as_ref()
+            .and_then(|p| p.auth_token.clone())
+    });
+
+    let resolved_token = match request.auth_token {
+        Some(t) if !t.trim().is_empty() => Some(t),
+        _ => existing_token,
+    };
+
+    let source = ObsidianPluginSourceConfig {
+        kind: request.kind,
+        location: request.location,
+        auth_token: resolved_token,
+        auto_sync_on_startup: request.auto_sync_on_startup,
+    };
+
+    let result = sync_obsidian_plugin(Path::new(&request.vault_path), &source).await?;
+
+    if let Ok(mut guard) = state.settings.write() {
+        guard.vault_path = Some(result.vault_path.clone());
+        guard.obsidian_plugin_source = Some(source);
+        let _ = save_settings(&state.settings_path, &guard);
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+fn relaunch_as_admin_cmd(app: AppHandle) -> Result<(), String> {
+    if platform::is_current_process_elevated() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+    platform::relaunch_as_administrator(&exe.to_string_lossy())?;
+    let app_exit = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        app_exit.exit(0);
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -1615,7 +1787,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let toggle_long_right = CheckMenuItem::with_id(
         app,
         "toggle_long_right_click",
-        "长按右键唤起（与 AHK 右键滚轮冲突时可关）",
+        "长按右键唤起（Raw Input + AHK 免改脚本共存）",
         true,
         init_settings.long_right_click_enabled,
         None::<&str>,
@@ -1631,7 +1803,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let toggle_double_ctrl = CheckMenuItem::with_id(
         app,
         "toggle_double_tap_ctrl",
-        "双击 Ctrl 唤起（零鼠标冲突）",
+        "双击 Ctrl 唤起（默认关：注意与微信输入法 Ctrl 冲突）",
         true,
         init_settings.double_tap_ctrl_enabled,
         None::<&str>,
@@ -1645,6 +1817,25 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         None::<&str>,
     )?;
 
+    let update_item = MenuItem::with_id(
+        app,
+        "check_and_apply_update",
+        format!("✨ 检查并自动更新（当前 v{CURRENT_VERSION}）"),
+        true,
+        None::<&str>,
+    )?;
+    let is_elevated = platform::is_current_process_elevated();
+    let relaunch_admin = MenuItem::with_id(
+        app,
+        "relaunch_admin",
+        if is_elevated {
+            "🛡️ 当前已以管理员权限运行"
+        } else {
+            "🛡️ 以管理员权限重启（兼容管理员 AHK / 提权窗口）"
+        },
+        !is_elevated,
+        None::<&str>,
+    )?;
     let create_start_menu = MenuItem::with_id(
         app,
         "create_start_menu",
@@ -1693,6 +1884,8 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             &toggle_double_ctrl,
             &toggle_auto_hide,
             &sep2,
+            &update_item,
+            &relaunch_admin,
             &create_start_menu,
             &toggle_autostart,
             &install_ctx,
@@ -1710,6 +1903,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             double_tap_ctrl: toggle_double_ctrl,
             auto_hide_blur: toggle_auto_hide,
             autostart: toggle_autostart,
+            update_item,
         });
     }
 
@@ -1872,6 +2066,71 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                             },
                         },
                     );
+                }
+            }
+            "check_and_apply_update" => {
+                let app_clone = app.clone();
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                tauri::async_runtime::spawn(async move {
+                    let _ = app_clone.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: "正在检查新版本...".into(),
+                        },
+                    );
+                    let app_prog = app_clone.clone();
+                    match download_verify_and_apply_update(&state.home_dir, move |p| {
+                        let _ = app_prog.emit(EVENT_UPDATE_PROGRESS, &p);
+                    })
+                    .await
+                    {
+                        Ok(res) => {
+                            let _ = app_clone.emit(
+                                EVENT_ACTION_TOAST,
+                                ToastPayload {
+                                    ok: true,
+                                    message: res.message,
+                                },
+                            );
+                            if res.restarting {
+                                tokio::time::sleep(Duration::from_millis(350)).await;
+                                app_clone.exit(0);
+                            }
+                        }
+                        Err(e) => {
+                            let _ = app_clone.emit(
+                                EVENT_ACTION_TOAST,
+                                ToastPayload {
+                                    ok: false,
+                                    message: format!("自动更新失败: {e}"),
+                                },
+                            );
+                        }
+                    }
+                });
+            }
+            "relaunch_admin" => {
+                let app_clone = app.clone();
+                match std::env::current_exe()
+                    .map_err(|e| e.to_string())
+                    .and_then(|exe| platform::relaunch_as_administrator(&exe.to_string_lossy()))
+                {
+                    Ok(()) => {
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                            app_clone.exit(0);
+                        });
+                    }
+                    Err(e) => {
+                        let _ = app.emit(
+                            EVENT_ACTION_TOAST,
+                            ToastPayload {
+                                ok: false,
+                                message: e,
+                            },
+                        );
+                    }
                 }
             }
             "create_start_menu" => {
@@ -2066,8 +2325,11 @@ pub fn run() {
         _watcher: Mutex::new(None),
         app_start: Instant::now(),
         last_shown_ms: AtomicU64::new(0),
+        last_coexist_right_up_ms: AtomicU64::new(0),
+        last_coexist_refocus_token: AtomicU64::new(0),
         panel_pinned: AtomicBool::new(false),
         auto_hide_on_blur: AtomicBool::new(initial_auto_hide),
+        latest_update: RwLock::new(None),
         tray_toggles: Mutex::new(None),
     });
 
@@ -2141,11 +2403,39 @@ pub fn run() {
                     }
                     WindowEvent::Focused(false) => {
                         let state = window.app_handle().state::<Arc<AppState>>();
+                        let now_ms = state.elapsed_ms();
+                        let coexist_up_ms = state.last_coexist_right_up_ms.load(Ordering::Acquire);
+                        if coexist_up_ms > 0
+                            && now_ms.saturating_sub(coexist_up_ms) <= COEXIST_RELEASE_SHIELD_MS
+                        {
+                            // Elevated AHK fallback `Send {RButton}` may transiently steal focus
+                            // right after physical right-button release. Keep Super Panel open and
+                            // reclaim focus once after 35ms to auto-dismiss any native menu!
+                            let prev_tok = state
+                                .last_coexist_refocus_token
+                                .swap(coexist_up_ms, Ordering::SeqCst);
+                            if prev_tok != coexist_up_ms {
+                                let app_clone = window.app_handle().clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(Duration::from_millis(35));
+                                    let app_for_main = app_clone.clone();
+                                    let _ = app_clone.run_on_main_thread(move || {
+                                        if let Some(win) =
+                                            app_for_main.get_webview_window(SUPER_PANEL_LABEL)
+                                        {
+                                            if win.is_visible().unwrap_or(false) {
+                                                force_focus_window(&win);
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                            return;
+                        }
                         let auto_hide = state.auto_hide_on_blur.load(Ordering::Relaxed);
                         let pinned = state.panel_pinned.load(Ordering::Relaxed);
-                        let elapsed = state
-                            .elapsed_ms()
-                            .saturating_sub(state.last_shown_ms.load(Ordering::Relaxed));
+                        let elapsed =
+                            now_ms.saturating_sub(state.last_shown_ms.load(Ordering::Relaxed));
                         if auto_hide && !pinned && elapsed >= BLUR_HIDE_GRACE_MS {
                             hide_super_panel(window.app_handle(), false);
                         }
@@ -2182,32 +2472,39 @@ pub fn run() {
                 .unwrap_or_default();
             let app_for_hook = app.handle().clone();
             let state_for_hook = Arc::clone(&app_state_for_setup);
-            match platform::start_mouse_hook(hook_cfg, move |activation| {
-                let extra = state_for_hook
-                    .settings
-                    .read()
-                    .map(|s| s.extra_terminal_blacklist.clone())
-                    .unwrap_or_default();
-                let captured = platform::capture_context_for_trigger(
-                    activation.source,
-                    activation.cursor,
-                    &extra,
-                );
-                if captured.suppressed_by_uac {
-                    return;
-                }
-                if captured.is_own_window {
-                    if activation.source == TriggerSource::DoubleTapCtrl {
-                        hide_super_panel(&app_for_hook, true);
+            let state_for_coexist = Arc::clone(&app_state_for_setup);
+            match platform::start_mouse_hook(
+                hook_cfg,
+                move |activation| {
+                    let extra = state_for_hook
+                        .settings
+                        .read()
+                        .map(|s| s.extra_terminal_blacklist.clone())
+                        .unwrap_or_default();
+                    let captured = platform::capture_context_for_trigger(
+                        activation.source,
+                        activation.cursor,
+                        &extra,
+                    );
+                    if captured.suppressed_by_uac {
+                        return;
                     }
-                    return;
-                }
-                show_super_panel_with_context(
-                    &app_for_hook,
-                    captured.payload,
-                    captured.foreground_hwnd,
-                );
-            }) {
+                    if captured.is_own_window {
+                        if activation.source == TriggerSource::DoubleTapCtrl {
+                            hide_super_panel(&app_for_hook, true);
+                        }
+                        return;
+                    }
+                    show_super_panel_with_context(
+                        &app_for_hook,
+                        captured.payload,
+                        captured.foreground_hwnd,
+                    );
+                },
+                move || {
+                    state_for_coexist.mark_coexist_right_up();
+                },
+            ) {
                 Ok(handle) => {
                     if let Ok(mut slot) = app_state_for_setup.mouse_hook.lock() {
                         *slot = Some(handle);
@@ -2261,9 +2558,92 @@ pub fn run() {
             }
 
             let cli_cmd = CliCommand::parse_args(std::env::args().skip(1));
+            if let Some(ref old_exe) = cli_cmd.cleanup_old_exe {
+                spawn_cleanup_old_exe(PathBuf::from(old_exe));
+            } else if let Ok(cur_exe) = std::env::current_exe() {
+                if let Some(name) = cur_exe.file_name().and_then(|n| n.to_str()) {
+                    if let Some(parent) = cur_exe.parent() {
+                        let leftover = parent.join(format!("{name}.old"));
+                        if leftover.exists() {
+                            spawn_cleanup_old_exe(leftover);
+                        }
+                    }
+                }
+            }
             if cli_cmd.has_invocation() {
                 handle_cli_invocation(app.handle(), cli_cmd);
             }
+
+            // Background auto-update check (startup + every 6 hours) & optional auto-install
+            let app_for_upd = app.handle().clone();
+            let state_for_upd = Arc::clone(&app_state_for_setup);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                loop {
+                    let (auto_check, auto_install) = state_for_upd
+                        .settings
+                        .read()
+                        .map(|s| (s.auto_check_update, s.auto_install_update))
+                        .unwrap_or((true, false));
+
+                    if auto_check {
+                        if let Ok(info) = check_latest_release().await {
+                            if let Ok(mut slot) = state_for_upd.latest_update.write() {
+                                *slot = Some(info.clone());
+                            }
+                            if info.has_update {
+                                if let Ok(guard) = state_for_upd.tray_toggles.lock() {
+                                    if let Some(items) = guard.as_ref() {
+                                        let _ = items.update_item.set_text(format!(
+                                            "✨ 一键更新至 v{}（自动重启）",
+                                            info.latest_version
+                                        ));
+                                    }
+                                }
+                                let _ = app_for_upd.emit(EVENT_UPDATE_AVAILABLE, &info);
+                                if auto_install {
+                                    let app_prog = app_for_upd.clone();
+                                    if let Ok(res) = download_verify_and_apply_update(
+                                        &state_for_upd.home_dir,
+                                        move |p| {
+                                            let _ = app_prog.emit(EVENT_UPDATE_PROGRESS, &p);
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        if res.restarting {
+                                            tokio::time::sleep(Duration::from_millis(350)).await;
+                                            app_for_upd.exit(0);
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+                }
+            });
+
+            // Optional startup Obsidian plugin auto-sync when user configured a plugin source
+            let state_for_psync = Arc::clone(&app_state_for_setup);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                let cfg = state_for_psync.settings.read().ok().and_then(|s| {
+                    let src = s.obsidian_plugin_source.clone()?;
+                    if !src.auto_sync_on_startup {
+                        return None;
+                    }
+                    let vault = s.vault_path.clone()?;
+                    Some((vault, src))
+                });
+                if let Some((vault, src)) = cfg {
+                    match sync_obsidian_plugin(Path::new(&vault), &src).await {
+                        Ok(r) => tracing::info!("auto-synced Obsidian plugin v{}", r.version),
+                        Err(e) => tracing::warn!("auto-sync Obsidian plugin skipped: {e}"),
+                    }
+                }
+            });
 
             Ok(())
         })
@@ -2282,6 +2662,11 @@ pub fn run() {
             uninstall_context_menu,
             get_context_menu_status,
             update_local_settings,
+            check_for_update_cmd,
+            apply_update_cmd,
+            discover_obsidian_vaults_cmd,
+            sync_obsidian_plugin_cmd,
+            relaunch_as_admin_cmd,
             copy_to_clipboard,
             run_ocr_on_context,
             get_vlm_config_status,

@@ -1,20 +1,23 @@
 use std::ffi::c_void;
 
 use windows::core::{w, BOOL, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, ReleaseDC, HDC, HMONITOR, MONITORINFO,
 };
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
     SetForegroundWindow, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
+    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WS_EX_TOPMOST,
 };
 
 use crate::core::positioning::MonitorWorkArea;
@@ -218,13 +221,84 @@ pub fn is_uac_or_elevated_foreground(hwnd_raw: isize, exe_name: &str, pid: u32) 
 }
 
 /// Fast, non-intrusive detection of running AutoHotkey v1/v2 scripts (via their standard hidden
-/// top-level window class `AutoHotkey`) so we can surface one-click right-click compatibility tips.
+/// top-level window class `AutoHotkey`) so we can enable zero-edit coexistence behavior.
 pub fn is_autohotkey_running() -> bool {
     unsafe {
         FindWindowW(w!("AutoHotkey"), PCWSTR::null())
             .map(|h| !h.0.is_null())
             .unwrap_or(false)
     }
+}
+
+/// Returns true when the current OmniAssistant process is running with Administrator (High IL)
+/// privileges.
+pub fn is_current_process_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut TOKEN_ELEVATION as *mut c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
+/// Returns true when a running AutoHotkey process appears to be elevated (Administrator) while
+/// OmniAssistant is running at standard (Medium) integrity level.
+pub fn is_autohotkey_elevated_above_self() -> bool {
+    if is_current_process_elevated() {
+        return false;
+    }
+    unsafe {
+        let Ok(hwnd) = FindWindowW(w!("AutoHotkey"), PCWSTR::null()) else {
+            return false;
+        };
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        match OpenProcess(PROCESS_QUERY_INFORMATION, false, pid) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                false
+            }
+            Err(_) => true,
+        }
+    }
+}
+
+/// Relaunch the current executable with Windows UAC elevation (`runas`). Only invoked when the
+/// user explicitly clicks the optional tray/settings button for elevated-window parity.
+pub fn relaunch_as_administrator(exe_path: &str) -> Result<(), String> {
+    let exe_wide: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            PCWSTR(exe_wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        return Err("未能请求管理员权限启动（可能已取消 UAC 授权）".to_string());
+    }
+    Ok(())
 }
 
 pub fn enumerate_monitor_work_areas() -> Vec<MonitorWorkArea> {

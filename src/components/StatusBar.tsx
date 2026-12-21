@@ -4,7 +4,9 @@ interface StatusBarProps {
   bridgeStatus: BridgeStatusSummary;
   contextMenuStatus: ContextMenuStatus;
   theme: LocalSettings["theme"];
+  hasUpdate?: boolean;
   onProbeBridge: () => void;
+  onOpenSetupUpdate: () => void;
   onOpenActionsYaml: () => void;
   onToggleContextMenu: () => void;
   onCycleTheme: () => void;
@@ -20,7 +22,9 @@ export function StatusBar({
   bridgeStatus,
   contextMenuStatus,
   theme,
+  hasUpdate = false,
   onProbeBridge,
+  onOpenSetupUpdate,
   onOpenActionsYaml,
   onToggleContextMenu,
   onCycleTheme,
@@ -40,6 +44,15 @@ export function StatusBar({
       </button>
 
       <div className="status-tools">
+        <button
+          type="button"
+          className={`status-btn ${hasUpdate ? "has-update-badge" : ""}`}
+          data-testid="status-setup-btn"
+          onClick={onOpenSetupUpdate}
+          title="打开内置设置、自动更新、Obsidian 插件一键同步与 AHK 共存状态"
+        >
+          {hasUpdate ? "✨ 更新与设置" : "⚙ 更新与插件"}
+        </button>
         <button
           type="button"
           className="status-btn"
