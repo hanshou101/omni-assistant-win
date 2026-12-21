@@ -22,16 +22,9 @@ pub const COEXIST_INJECTED_SUPPRESS_MS: u64 = 320;
 /// Chrome / web pages never accidentally jump down a full screen when lifting RButton.
 pub const COEXIST_INJECTED_WHEEL_SUPPRESS_MS: u64 = 450;
 
-/// Minimum displacement (px) while holding Middle / Side button in radial mode before immediately
-/// displaying the transparent 8-direction radial wheel.
-pub const RADIAL_SHOW_MOVE_THRESHOLD_PX: i32 = 10;
-
-/// Hold duration (ms) while holding Middle / Side button stationary before displaying the radial
-/// wheel as a visual guide for novices (Marking Menu progressive disclosure).
+/// Hold duration (ms) while holding Middle / Side button stationary before displaying the unified
+/// 8-direction radial wheel (short stationary tap < 120ms & inside center opens Compact Panel).
 pub const RADIAL_NOVICE_SHOW_DELAY_MS: u64 = 120;
-
-/// Post-release bounce guard (ms) before hover-exit auto-commit fires after releasing RButton.
-pub const HOVER_RADIAL_ARM_GRACE_MS: u64 = 30;
 
 /// Maximum duration (ms) of a single Ctrl key press to count as a tap (not a hold).
 pub const DOUBLE_TAP_CTRL_MAX_HOLD_MS: u64 = 280;
@@ -260,17 +253,20 @@ pub enum RadialHookEvent {
         source: TriggerSource,
         anchor: CursorPos,
         mode: RadialInteractionMode,
+        /// Optional initial cursor vector `(dx_phys, dy_phys, sector)` when the wheel opens
+        /// immediately upon crossing the center circle on Middle / Side button drag.
+        initial_move: Option<(i32, i32, Option<usize>)>,
     },
     Moved {
         dx: i32,
         dy: i32,
         sector: Option<usize>,
     },
-    /// Emitted when physical RButton lifts cleanly in `HoverExitWaitingRelease`, arming hover-exit glide.
+    /// Legacy variant kept for protocol compatibility.
     ReleaseArmed {
         anchor: CursorPos,
     },
-    /// Emitted when user commits an 8-direction sector (0ms blind flick release, hover-exit crossing, or click).
+    /// Emitted when user commits an 8-direction sector (crossing outer boundary OR releasing in sector).
     Committed {
         source: TriggerSource,
         anchor: CursorPos,
@@ -324,6 +320,11 @@ enum MiddleState {
         down_ms: u64,
         radial_shown: bool,
     },
+    /// Outer-boundary auto-commit already fired while Middle button is still held:
+    /// swallow the trailing physical `MiddleUp` cleanly with zero double-fire & zero panel popup.
+    CommittedAuto {
+        committed_ms: u64,
+    },
     CancelledByDrag,
 }
 
@@ -336,8 +337,26 @@ enum XButtonState {
         down_ms: u64,
         radial_shown: bool,
     },
+    /// Outer-boundary auto-commit already fired while Side button is still held:
+    /// swallow the trailing physical `XButtonUp` cleanly with zero double-fire & zero panel popup.
+    CommittedAuto {
+        button: u16,
+        committed_ms: u64,
+    },
     CancelledByDrag {
         button: u16,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RadialMoveStep {
+    /// Cursor crossed outer dashed boundary (`>= outer_phys`): auto-commit immediately!
+    AutoCommit(usize),
+    /// Cursor is inside wheel (`< outer_phys`): update highlight (`sector` is `None` in center circle).
+    Highlight {
+        dx: i32,
+        dy: i32,
+        sector: Option<usize>,
     },
 }
 
@@ -535,6 +554,54 @@ impl MouseGestureMachine {
         self.config.side_button_mode == SideButtonMode::Radial
     }
 
+    /// Single source of truth for ALL 8-direction radial wheel motion (Right, Middle, Side):
+    /// 1. Crossing outer dashed boundary (`>= radial_hover_trigger_px` logical, DPI-scaled)
+    ///    immediately returns `AutoCommit(sector)`.
+    /// 2. Inside sector (`deadzone..outer`) returns `Highlight { sector: Some(sec) }`.
+    /// 3. Inside center cancel circle (`< deadzone`) returns `Highlight { sector: None }`.
+    fn eval_radial_move(&self, anchor: CursorPos, x: i32, y: i32) -> RadialMoveStep {
+        let deadzone_phys = self.scaled_px(self.config.radial_deadzone_px);
+        let outer_logical = self
+            .config
+            .radial_hover_trigger_px
+            .max(self.config.radial_deadzone_px + 20);
+        let outer_phys = self.scaled_px(outer_logical) as f64;
+        let dx = x - anchor.x;
+        let dy = y - anchor.y;
+        let dist = (dx as f64).hypot(dy as f64);
+        let sector = sector_from_delta(dx, dy, deadzone_phys);
+        if dist >= outer_phys {
+            if let Some(sec) = sector {
+                return RadialMoveStep::AutoCommit(sec);
+            }
+        }
+        RadialMoveStep::Highlight { dx, dy, sector }
+    }
+
+    /// Single source of truth for releasing ANY radial wheel button (Right, Middle, Side):
+    /// - Inside a sector (`>= deadzone`) -> `Committed(sector)`
+    /// - Inside center circle (`< deadzone`) -> `Cancelled` (nothing happens)
+    fn eval_radial_release(
+        &self,
+        source: TriggerSource,
+        anchor: CursorPos,
+        x: i32,
+        y: i32,
+    ) -> RadialHookEvent {
+        let dx = x - anchor.x;
+        let dy = y - anchor.y;
+        let deadzone_phys = self.scaled_px(self.config.radial_deadzone_px);
+        if let Some(sector) = sector_from_delta(dx, dy, deadzone_phys) {
+            RadialHookEvent::Committed {
+                source,
+                anchor,
+                sector,
+            }
+        } else {
+            RadialHookEvent::Cancelled
+        }
+    }
+
     pub fn handle(&mut self, event: MouseEvent) -> GestureDecision {
         self.handle_with_guard(event, false)
     }
@@ -589,45 +656,21 @@ impl MouseGestureMachine {
                 }
             }
             MouseEvent::LeftDown {
-                x,
-                y,
-                now_ms,
-                injected,
+                now_ms, injected, ..
             } => {
                 if injected {
                     return GestureDecision::default();
                 }
-                if let HoverRadialState::Holding { anchor, opened_ms } = self.hover_radial {
-                    self.hover_radial = HoverRadialState::Idle;
+                // Keep Right/Middle/Side 100% symmetric: LeftDown never commits a sector mid-hold;
+                // only clear a stale wheel if physical button-up was ever dropped across UAC.
+                if let HoverRadialState::Holding { opened_ms, .. } = self.hover_radial {
                     if now_ms.saturating_sub(opened_ms) > STALE_HOVER_RADIAL_MS {
+                        self.hover_radial = HoverRadialState::Idle;
                         return GestureDecision {
                             radial: Some(RadialHookEvent::Cancelled),
                             ..Default::default()
                         };
                     }
-                    let dx = x - anchor.x;
-                    let dy = y - anchor.y;
-                    let deadzone = self.scaled_px(self.config.radial_deadzone_px);
-                    let max_r = self.scaled_px(185) as f64;
-                    let dist = (dx as f64).hypot(dy as f64);
-                    if let Some(sec) = sector_from_delta(dx, dy, deadzone) {
-                        if dist <= max_r {
-                            return GestureDecision {
-                                swallow: true,
-                                radial: Some(RadialHookEvent::Committed {
-                                    source: TriggerSource::LongRightClick,
-                                    anchor,
-                                    sector: sec,
-                                }),
-                                ..Default::default()
-                            };
-                        }
-                    }
-                    return GestureDecision {
-                        swallow: dist <= max_r,
-                        radial: Some(RadialHookEvent::Cancelled),
-                        ..Default::default()
-                    };
                 }
                 GestureDecision::default()
             }
@@ -745,23 +788,15 @@ impl MouseGestureMachine {
                 now_ms,
             } => {
                 self.last_physical_right_up_ms = Some(now_ms);
-                // v0.2.1: Releasing RButton while wheel is active commits the sector under cursor,
-                // or cleanly cancels (nothing happens!) if released inside center deadzone.
                 let release_radial_event = match self.hover_radial {
                     HoverRadialState::Holding { anchor, .. } => {
                         self.hover_radial = HoverRadialState::Idle;
-                        let dx = cursor_x - anchor.x;
-                        let dy = cursor_y - anchor.y;
-                        let deadzone = self.scaled_px(self.config.radial_deadzone_px);
-                        if let Some(sec) = sector_from_delta(dx, dy, deadzone) {
-                            Some(RadialHookEvent::Committed {
-                                source: TriggerSource::LongRightClick,
-                                anchor,
-                                sector: sec,
-                            })
-                        } else {
-                            Some(RadialHookEvent::Cancelled)
-                        }
+                        Some(self.eval_radial_release(
+                            TriggerSource::LongRightClick,
+                            anchor,
+                            cursor_x,
+                            cursor_y,
+                        ))
                     }
                     HoverRadialState::Idle => None,
                 };
@@ -994,29 +1029,14 @@ impl MouseGestureMachine {
                     }
                 }
 
-                // 2) Long-right-click radial tracking (v0.2.1):
-                //    - Inside deadzone: preview center cancel
-                //    - Inside sector (`deadzone..outer`): live highlight, commits on RButton release
-                //    - Crossing outer boundary (`>= outer`): immediate auto-commit while still holding!
-                let deadzone_phys = self.scaled_px(self.config.radial_deadzone_px);
-                let outer_logical = self
-                    .config
-                    .radial_hover_trigger_px
-                    .max(self.config.radial_deadzone_px + 20);
-                let outer_phys = self.scaled_px(outer_logical) as f64;
-                let show_move_phys = self.scaled_px(RADIAL_SHOW_MOVE_THRESHOLD_PX) as f64;
-
+                // 2) Unified 8-direction radial wheel tracking for Right-button long-press
                 if let HoverRadialState::Holding { anchor, opened_ms } = self.hover_radial {
                     if now_ms.saturating_sub(opened_ms) > STALE_HOVER_RADIAL_MS {
                         self.hover_radial = HoverRadialState::Idle;
                         radial_ev = Some(RadialHookEvent::Cancelled);
                     } else {
-                        let dx = x - anchor.x;
-                        let dy = y - anchor.y;
-                        let dist = (dx as f64).hypot(dy as f64);
-                        let sector = sector_from_delta(dx, dy, deadzone_phys);
-                        if dist >= outer_phys {
-                            if let Some(sec) = sector {
+                        match self.eval_radial_move(anchor, x, y) {
+                            RadialMoveStep::AutoCommit(sec) => {
                                 self.hover_radial = HoverRadialState::Idle;
                                 radial_ev = Some(RadialHookEvent::Committed {
                                     source: TriggerSource::LongRightClick,
@@ -1024,41 +1044,59 @@ impl MouseGestureMachine {
                                     sector: sec,
                                 });
                             }
-                        } else {
-                            radial_ev = Some(RadialHookEvent::Moved { dx, dy, sector });
+                            RadialMoveStep::Highlight { dx, dy, sector } => {
+                                radial_ev = Some(RadialHookEvent::Moved { dx, dy, sector });
+                            }
                         }
                     }
                 }
 
-                // 3) Middle button hold-flick radial OR classic panel drag-cancel
+                // 3) Unified 8-direction radial wheel tracking for Middle button (100% same rules as Right!)
                 let middle_radial = self.middle_uses_radial();
                 let tol_px = self.config.move_tolerance_px;
                 if let MiddleState::Holding {
                     anchor,
                     down_ms,
-                    ref mut radial_shown,
+                    radial_shown,
                 } = self.middle
                 {
                     if now_ms.saturating_sub(down_ms) > STALE_HOLD_RESET_MS {
-                        let was_shown = *radial_shown;
                         self.middle = MiddleState::Idle;
-                        if was_shown {
+                        if radial_shown {
                             radial_ev = Some(RadialHookEvent::Cancelled);
                         }
+                        cancel_timer = true;
                     } else if middle_radial {
-                        let dx = x - anchor.x;
-                        let dy = y - anchor.y;
-                        let dist = (dx as f64).hypot(dy as f64);
-                        let sector = sector_from_delta(dx, dy, deadzone_phys);
-                        if !*radial_shown && dist >= show_move_phys {
-                            *radial_shown = true;
-                            radial_ev = Some(RadialHookEvent::Started {
-                                source: TriggerSource::MiddleClick,
-                                anchor,
-                                mode: RadialInteractionMode::HoldFlickRelease,
-                            });
-                        } else if *radial_shown {
-                            radial_ev = Some(RadialHookEvent::Moved { dx, dy, sector });
+                        match self.eval_radial_move(anchor, x, y) {
+                            RadialMoveStep::AutoCommit(sec) => {
+                                self.middle = MiddleState::CommittedAuto {
+                                    committed_ms: now_ms,
+                                };
+                                cancel_timer = true;
+                                radial_ev = Some(RadialHookEvent::Committed {
+                                    source: TriggerSource::MiddleClick,
+                                    anchor,
+                                    sector: sec,
+                                });
+                            }
+                            RadialMoveStep::Highlight { dx, dy, sector } => {
+                                if !radial_shown && sector.is_some() {
+                                    self.middle = MiddleState::Holding {
+                                        anchor,
+                                        down_ms,
+                                        radial_shown: true,
+                                    };
+                                    cancel_timer = true;
+                                    radial_ev = Some(RadialHookEvent::Started {
+                                        source: TriggerSource::MiddleClick,
+                                        anchor,
+                                        mode: RadialInteractionMode::Unified,
+                                        initial_move: Some((dx, dy, sector)),
+                                    });
+                                } else if radial_shown {
+                                    radial_ev = Some(RadialHookEvent::Moved { dx, dy, sector });
+                                }
+                            }
                         }
                     } else {
                         let dx = (x as i64) - (anchor.x as i64);
@@ -1070,35 +1108,54 @@ impl MouseGestureMachine {
                     }
                 }
 
-                // 4) Side button hold-flick radial OR classic panel drag-cancel
+                // 4) Unified 8-direction radial wheel tracking for Side button (100% same rules as Right & Middle!)
                 let side_radial = self.side_uses_radial();
                 if let XButtonState::Holding {
                     button,
                     anchor,
                     down_ms,
-                    ref mut radial_shown,
+                    radial_shown,
                 } = self.xbutton
                 {
                     if now_ms.saturating_sub(down_ms) > STALE_HOLD_RESET_MS {
-                        let was_shown = *radial_shown;
                         self.xbutton = XButtonState::Idle;
-                        if was_shown {
+                        if radial_shown {
                             radial_ev = Some(RadialHookEvent::Cancelled);
                         }
+                        cancel_timer = true;
                     } else if side_radial {
-                        let dx = x - anchor.x;
-                        let dy = y - anchor.y;
-                        let dist = (dx as f64).hypot(dy as f64);
-                        let sector = sector_from_delta(dx, dy, deadzone_phys);
-                        if !*radial_shown && dist >= show_move_phys {
-                            *radial_shown = true;
-                            radial_ev = Some(RadialHookEvent::Started {
-                                source: TriggerSource::SideButton,
-                                anchor,
-                                mode: RadialInteractionMode::HoldFlickRelease,
-                            });
-                        } else if *radial_shown {
-                            radial_ev = Some(RadialHookEvent::Moved { dx, dy, sector });
+                        match self.eval_radial_move(anchor, x, y) {
+                            RadialMoveStep::AutoCommit(sec) => {
+                                self.xbutton = XButtonState::CommittedAuto {
+                                    button,
+                                    committed_ms: now_ms,
+                                };
+                                cancel_timer = true;
+                                radial_ev = Some(RadialHookEvent::Committed {
+                                    source: TriggerSource::SideButton,
+                                    anchor,
+                                    sector: sec,
+                                });
+                            }
+                            RadialMoveStep::Highlight { dx, dy, sector } => {
+                                if !radial_shown && sector.is_some() {
+                                    self.xbutton = XButtonState::Holding {
+                                        button,
+                                        anchor,
+                                        down_ms,
+                                        radial_shown: true,
+                                    };
+                                    cancel_timer = true;
+                                    radial_ev = Some(RadialHookEvent::Started {
+                                        source: TriggerSource::SideButton,
+                                        anchor,
+                                        mode: RadialInteractionMode::Unified,
+                                        initial_move: Some((dx, dy, sector)),
+                                    });
+                                } else if radial_shown {
+                                    radial_ev = Some(RadialHookEvent::Moved { dx, dy, sector });
+                                }
+                            }
                         }
                     } else {
                         let dx = (x as i64) - (anchor.x as i64);
@@ -1120,7 +1177,7 @@ impl MouseGestureMachine {
                 }
             }
             MouseEvent::TimerTick { now_ms } => {
-                // Check novice progressive-disclosure timer for Middle / Side button radial hold
+                // Stationary hold timer for Middle / Side button unified 8-direction radial wheel
                 let middle_radial = self.middle_uses_radial();
                 if let MiddleState::Holding {
                     anchor,
@@ -1137,7 +1194,8 @@ impl MouseGestureMachine {
                             radial: Some(RadialHookEvent::Started {
                                 source: TriggerSource::MiddleClick,
                                 anchor,
-                                mode: RadialInteractionMode::HoldFlickRelease,
+                                mode: RadialInteractionMode::Unified,
+                                initial_move: None,
                             }),
                             cancel_timer: true,
                             ..Default::default()
@@ -1161,7 +1219,8 @@ impl MouseGestureMachine {
                             radial: Some(RadialHookEvent::Started {
                                 source: TriggerSource::SideButton,
                                 anchor,
-                                mode: RadialInteractionMode::HoldFlickRelease,
+                                mode: RadialInteractionMode::Unified,
+                                initial_move: None,
                             }),
                             cancel_timer: true,
                             ..Default::default()
@@ -1221,7 +1280,8 @@ impl MouseGestureMachine {
                                 radial: Some(RadialHookEvent::Started {
                                     source: TriggerSource::LongRightClick,
                                     anchor,
-                                    mode: RadialInteractionMode::HoldDragAutoOuter,
+                                    mode: RadialInteractionMode::Unified,
+                                    initial_move: None,
                                 }),
                                 arm_timer_ms: None,
                                 cancel_timer: true,
@@ -1267,18 +1327,7 @@ impl MouseGestureMachine {
                 let release_radial_event = match self.hover_radial {
                     HoverRadialState::Holding { anchor, .. } => {
                         self.hover_radial = HoverRadialState::Idle;
-                        let dx = x - anchor.x;
-                        let dy = y - anchor.y;
-                        let deadzone = self.scaled_px(self.config.radial_deadzone_px);
-                        if let Some(sec) = sector_from_delta(dx, dy, deadzone) {
-                            Some(RadialHookEvent::Committed {
-                                source: TriggerSource::LongRightClick,
-                                anchor,
-                                sector: sec,
-                            })
-                        } else {
-                            Some(RadialHookEvent::Cancelled)
-                        }
+                        Some(self.eval_radial_release(TriggerSource::LongRightClick, anchor, x, y))
                     }
                     HoverRadialState::Idle => None,
                 };
@@ -1449,48 +1498,45 @@ impl MouseGestureMachine {
                             };
                         }
                         if self.middle_uses_radial() {
-                            let dx = x - anchor.x;
-                            let dy = y - anchor.y;
-                            let deadzone = self.scaled_px(self.config.radial_deadzone_px);
-                            if let Some(sector) = sector_from_delta(dx, dy, deadzone) {
-                                // 0ms blind marking-menu commit (even if flicked faster than novice timer!)
-                                return GestureDecision {
+                            match self.eval_radial_release(TriggerSource::MiddleClick, anchor, x, y)
+                            {
+                                ev @ RadialHookEvent::Committed { .. } => GestureDecision {
                                     swallow: true,
                                     trigger: None,
-                                    radial: Some(RadialHookEvent::Committed {
-                                        source: TriggerSource::MiddleClick,
-                                        anchor,
-                                        sector,
-                                    }),
+                                    radial: Some(ev),
                                     cancel_timer: true,
                                     ..Default::default()
-                                };
-                            }
-                            // Released inside center deadzone:
-                            // - If the radial wheel had ALREADY opened (`radial_shown == true`), releasing
-                            //   in the center "取消" hub MUST cleanly cancel (NEVER open Compact Panel!).
-                            // - Only a quick stationary tap (`!radial_shown`) opens the Zero-Distance Panel!
-                            let trigger = if !radial_shown
-                                && self.config.middle_button_mode == MiddleButtonMode::RadialOrPanel
-                                && !in_own_ui
-                            {
-                                Some(TriggerActivation {
-                                    source: TriggerSource::MiddleClick,
-                                    cursor: CursorPos { x, y },
-                                })
-                            } else {
-                                None
-                            };
-                            GestureDecision {
-                                swallow: true,
-                                trigger,
-                                radial: if radial_shown {
-                                    Some(RadialHookEvent::Cancelled)
-                                } else {
-                                    None
                                 },
-                                cancel_timer: true,
-                                ..Default::default()
+                                RadialHookEvent::Cancelled => {
+                                    // Released inside center deadzone:
+                                    // - Once the wheel opened (`radial_shown == true`), releasing in
+                                    //   center cancels cleanly (100% identical to Right-button wheel!).
+                                    // - Quick stationary tap (`!radial_shown`) opens Compact Panel.
+                                    let trigger = if !radial_shown
+                                        && self.config.middle_button_mode
+                                            == MiddleButtonMode::RadialOrPanel
+                                        && !in_own_ui
+                                    {
+                                        Some(TriggerActivation {
+                                            source: TriggerSource::MiddleClick,
+                                            cursor: CursorPos { x, y },
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    GestureDecision {
+                                        swallow: true,
+                                        trigger,
+                                        radial: if radial_shown {
+                                            Some(RadialHookEvent::Cancelled)
+                                        } else {
+                                            None
+                                        },
+                                        cancel_timer: true,
+                                        ..Default::default()
+                                    }
+                                }
+                                _ => unreachable!(),
                             }
                         } else if !in_own_ui && self.within_tolerance(anchor, x, y) {
                             GestureDecision {
@@ -1515,6 +1561,13 @@ impl MouseGestureMachine {
                             }
                         }
                     }
+                    MiddleState::CommittedAuto { committed_ms } => GestureDecision {
+                        // Always swallow the trailing release of an auto-committed wheel (even if
+                        // a newly opened AskCompose/Panel window now sits under cursor!).
+                        swallow: now_ms.saturating_sub(committed_ms) <= STALE_HOLD_RESET_MS,
+                        cancel_timer: true,
+                        ..Default::default()
+                    },
                     MiddleState::CancelledByDrag => GestureDecision {
                         swallow: !in_own_ui,
                         cancel_timer: true,
@@ -1583,39 +1636,38 @@ impl MouseGestureMachine {
                             };
                         }
                         if self.side_uses_radial() {
-                            let dx = x - anchor.x;
-                            let dy = y - anchor.y;
-                            let deadzone = self.scaled_px(self.config.radial_deadzone_px);
-                            if let Some(sector) = sector_from_delta(dx, dy, deadzone) {
-                                return GestureDecision {
-                                    swallow: true,
-                                    radial: Some(RadialHookEvent::Committed {
-                                        source: TriggerSource::SideButton,
-                                        anchor,
-                                        sector,
-                                    }),
-                                    cancel_timer: true,
-                                    ..Default::default()
-                                };
+                            match self.eval_radial_release(TriggerSource::SideButton, anchor, x, y)
+                            {
+                                ev @ RadialHookEvent::Committed { .. } => {
+                                    return GestureDecision {
+                                        swallow: true,
+                                        radial: Some(ev),
+                                        cancel_timer: true,
+                                        ..Default::default()
+                                    };
+                                }
+                                RadialHookEvent::Cancelled => {
+                                    return GestureDecision {
+                                        swallow: true,
+                                        trigger: if !radial_shown && !in_own_ui {
+                                            Some(TriggerActivation {
+                                                source: TriggerSource::SideButton,
+                                                cursor: CursorPos { x, y },
+                                            })
+                                        } else {
+                                            None
+                                        },
+                                        radial: if radial_shown {
+                                            Some(RadialHookEvent::Cancelled)
+                                        } else {
+                                            None
+                                        },
+                                        cancel_timer: true,
+                                        ..Default::default()
+                                    };
+                                }
+                                _ => unreachable!(),
                             }
-                            return GestureDecision {
-                                swallow: true,
-                                trigger: if !radial_shown && !in_own_ui {
-                                    Some(TriggerActivation {
-                                        source: TriggerSource::SideButton,
-                                        cursor: CursorPos { x, y },
-                                    })
-                                } else {
-                                    None
-                                },
-                                radial: if radial_shown {
-                                    Some(RadialHookEvent::Cancelled)
-                                } else {
-                                    None
-                                },
-                                cancel_timer: true,
-                                ..Default::default()
-                            };
                         }
                         if !in_own_ui && self.within_tolerance(anchor, x, y) {
                             GestureDecision {
@@ -1633,6 +1685,17 @@ impl MouseGestureMachine {
                                 cancel_timer: true,
                                 ..Default::default()
                             }
+                        }
+                    }
+                    XButtonState::CommittedAuto {
+                        button: b,
+                        committed_ms,
+                    } if b == button => {
+                        self.xbutton = XButtonState::Idle;
+                        GestureDecision {
+                            swallow: now_ms.saturating_sub(committed_ms) <= STALE_HOLD_RESET_MS,
+                            cancel_timer: true,
+                            ..Default::default()
                         }
                     }
                     XButtonState::CancelledByDrag { button: b } if b == button => {
@@ -1928,7 +1991,8 @@ mod tests {
             Some(RadialHookEvent::Started {
                 source: TriggerSource::LongRightClick,
                 anchor: CursorPos { x: 600, y: 400 },
-                mode: RadialInteractionMode::HoldDragAutoOuter,
+                mode: RadialInteractionMode::Unified,
+                initial_move: None,
             })
         );
 
@@ -2276,6 +2340,189 @@ mod tests {
                 sector: 4,
             })
         );
+    }
+
+    #[test]
+    fn unified_radial_wheel_behaves_identically_across_right_middle_and_side_buttons() {
+        let mut sm = MouseGestureMachine::new(GestureConfig {
+            side_button_trigger: SideButtonTrigger::XButton2,
+            side_button_mode: SideButtonMode::Radial,
+            ..Default::default()
+        });
+        sm.set_dpi_scale_pct(150); // 150% DPI: deadzone=39px phys, outer=192px phys
+
+        // --- 1) MIDDLE BUTTON: outer boundary auto-commit + release swallow even inside own UI! ---
+        sm.handle(MouseEvent::MiddleDown {
+            x: 500,
+            y: 500,
+            now_ms: 1000,
+            injected: false,
+        });
+        // Small jitter (< 39px phys) does NOT prematurely flash wheel
+        let jitter = sm.handle(MouseEvent::MouseMove {
+            x: 520,
+            y: 500,
+            now_ms: 1020,
+        });
+        assert!(jitter.radial.is_none());
+        // Cross 39px center circle -> opens unified wheel immediately with initial_move highlighting sector 2 (→)!
+        let enter_sec = sm.handle(MouseEvent::MouseMove {
+            x: 560,
+            y: 500,
+            now_ms: 1040,
+        });
+        assert_eq!(
+            enter_sec.radial,
+            Some(RadialHookEvent::Started {
+                source: TriggerSource::MiddleClick,
+                anchor: CursorPos { x: 500, y: 500 },
+                mode: RadialInteractionMode::Unified,
+                initial_move: Some((60, 0, Some(2))),
+            })
+        );
+        assert!(enter_sec.cancel_timer);
+        // Drag past 192px outer boundary -> IMMEDIATELY auto-commits sector 2 (same as Right!)
+        let mid_outer = sm.handle(MouseEvent::MouseMove {
+            x: 700,
+            y: 500,
+            now_ms: 1080,
+        });
+        assert_eq!(
+            mid_outer.radial,
+            Some(RadialHookEvent::Committed {
+                source: TriggerSource::MiddleClick,
+                anchor: CursorPos { x: 500, y: 500 },
+                sector: 2,
+            })
+        );
+        // Releasing Middle button afterwards (even if AskComposePanel opened right under cursor, in_own_ui=true!)
+        // MUST swallow cleanly, NEVER double-commit and NEVER pop Compact Panel!
+        let mid_up_after = sm.handle_with_guard(
+            MouseEvent::MiddleUp {
+                x: 700,
+                y: 500,
+                now_ms: 1120,
+                injected: false,
+            },
+            true,
+        );
+        assert!(mid_up_after.swallow);
+        assert!(mid_up_after.radial.is_none());
+        assert!(mid_up_after.trigger.is_none());
+
+        // --- 2) MIDDLE BUTTON: single ultra-fast swipe straight past outer boundary (>= 192px) ---
+        sm.handle(MouseEvent::MiddleDown {
+            x: 500,
+            y: 500,
+            now_ms: 2000,
+            injected: false,
+        });
+        let mid_fast_outer = sm.handle(MouseEvent::MouseMove {
+            x: 500,
+            y: 280, // dy = -220 >= 192 -> sector 0 (↑)
+            now_ms: 2025,
+        });
+        assert_eq!(
+            mid_fast_outer.radial,
+            Some(RadialHookEvent::Committed {
+                source: TriggerSource::MiddleClick,
+                anchor: CursorPos { x: 500, y: 500 },
+                sector: 0,
+            })
+        );
+        let mid_fast_up = sm.handle(MouseEvent::MiddleUp {
+            x: 500,
+            y: 280,
+            now_ms: 2060,
+            injected: false,
+        });
+        assert!(mid_fast_up.swallow);
+        assert!(mid_fast_up.radial.is_none());
+        assert!(mid_fast_up.trigger.is_none());
+
+        // --- 3) MIDDLE BUTTON: quick stationary tap with slight 18px slip (< 39px deadzone) opens Compact Panel ---
+        sm.handle(MouseEvent::MiddleDown {
+            x: 400,
+            y: 400,
+            now_ms: 3000,
+            injected: false,
+        });
+        sm.handle(MouseEvent::MouseMove {
+            x: 418,
+            y: 405,
+            now_ms: 3030,
+        });
+        let tap_up = sm.handle(MouseEvent::MiddleUp {
+            x: 415,
+            y: 404,
+            now_ms: 3060,
+            injected: false,
+        });
+        assert!(tap_up.trigger.is_some());
+        assert!(tap_up.radial.is_none());
+
+        // --- 4) SIDE BUTTON: outer boundary auto-commit + release swallow (100% same as Right & Middle!) ---
+        sm.handle(MouseEvent::XButtonDown {
+            button: 2,
+            x: 500,
+            y: 500,
+            now_ms: 4000,
+            injected: false,
+        });
+        let side_outer = sm.handle(MouseEvent::MouseMove {
+            x: 500,
+            y: 710, // dy = +210 >= 192 -> sector 4 (↓)
+            now_ms: 4040,
+        });
+        assert_eq!(
+            side_outer.radial,
+            Some(RadialHookEvent::Committed {
+                source: TriggerSource::SideButton,
+                anchor: CursorPos { x: 500, y: 500 },
+                sector: 4,
+            })
+        );
+        let side_up_after = sm.handle_with_guard(
+            MouseEvent::XButtonUp {
+                button: 2,
+                x: 500,
+                y: 710,
+                now_ms: 4080,
+                injected: false,
+            },
+            true,
+        );
+        assert!(side_up_after.swallow);
+        assert!(side_up_after.radial.is_none());
+        assert!(side_up_after.trigger.is_none());
+
+        // --- 5) SIDE BUTTON: hold >= 120ms (wheel opens Unified) -> return to center -> release cancels ---
+        sm.handle(MouseEvent::XButtonDown {
+            button: 2,
+            x: 500,
+            y: 500,
+            now_ms: 5000,
+            injected: false,
+        });
+        let side_tick = sm.handle(MouseEvent::TimerTick { now_ms: 5130 });
+        assert_eq!(
+            side_tick.radial,
+            Some(RadialHookEvent::Started {
+                source: TriggerSource::SideButton,
+                anchor: CursorPos { x: 500, y: 500 },
+                mode: RadialInteractionMode::Unified,
+                initial_move: None,
+            })
+        );
+        let side_cancel = sm.handle(MouseEvent::XButtonUp {
+            button: 2,
+            x: 508,
+            y: 505,
+            now_ms: 5250,
+            injected: false,
+        });
+        assert_eq!(side_cancel.radial, Some(RadialHookEvent::Cancelled));
+        assert!(side_cancel.trigger.is_none());
     }
 
     #[test]

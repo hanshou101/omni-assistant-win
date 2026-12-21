@@ -100,8 +100,9 @@ export type ActionKind =
   | "obsidian_cockpit";
 
 export type RadialInteractionMode =
-  | "hold_flick_release"
+  | "unified"
   | "hold_drag_auto_outer"
+  | "hold_flick_release"
   | "hover_exit_waiting_release"
   | "hover_exit_active";
 
@@ -123,6 +124,7 @@ export interface RadialOpenPayload {
   hoverTriggerPx: number;
   windowSize: number;
   theme: "system" | "light" | "dark" | string;
+  initialMove?: RadialMovePayload;
 }
 
 export interface RadialMovePayload {
@@ -160,6 +162,7 @@ export interface ActionSettings {
   clipboardHotkey: string;
   clipboardAutoPasteWindowSec: number;
   urlMaxEncodedChars: number;
+  urlOpenMode?: "direct_url" | "ask_compose" | "copy_and_open_base" | string;
   urlOverflowPolicy?: "ask" | "copy_and_open_base" | "truncate" | string;
 }
 
@@ -177,6 +180,7 @@ export interface UpdateTriggerSettingsRequest {
   radialDeadzonePx?: number;
   radialHoverTriggerPx?: number;
   radialContextMode?: string;
+  urlOpenMode?: string;
   urlOverflowPolicy?: string;
   urlMaxEncodedChars?: number;
 }
@@ -234,6 +238,8 @@ export interface LocalSettings {
   enableWebviewLowMemory?: boolean;
   webviewLowMemoryDelaySecs: number;
   extraTerminalBlacklist: string[];
+  urlBrowser?: "system" | "chrome" | "edge" | "firefox" | "custom" | string;
+  urlBrowserPath?: string;
   hasStandaloneVlm?: boolean;
   vlmProvider?: string;
   vlmBaseUrl?: string;
@@ -329,6 +335,7 @@ export interface ExecuteActionRequest {
   overrideText?: string;
   forceTruncateUrl?: boolean;
   copyAndOpenBaseUrl?: boolean;
+  skipAskCompose?: boolean;
 }
 
 export interface BuErGuoHit {

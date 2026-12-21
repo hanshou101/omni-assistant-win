@@ -22,15 +22,14 @@ pub struct ActionSettings {
     pub long_right_click_ms: u64,
     #[serde(default = "default_long_right_click_move_tolerance_px")]
     pub long_right_click_move_tolerance_px: i32,
-    /// `"radial_hover_exit"` (v0.2.0 default: pops 8-dir radial wheel centered at cursor; release
-    /// RButton cleanly so AHK exits with 0 scroll, then glide past inner ring to auto-fire)
-    /// | `"panel"` (classic Super Panel trigger).
+    /// `"radial_hover_exit"` (default: unified 8-direction radial wheel — drag past outer rim to
+    /// auto-fire, release in sector to fire, release in center to cancel) | `"panel"` (classic panel).
     #[serde(default = "default_long_right_click_mode")]
     pub long_right_click_mode: String,
     #[serde(default = "default_true")]
     pub middle_click_enabled: bool,
-    /// `"radial_or_panel"` (v0.2.0 default: hold & flick >= deadzone = 0ms 8-dir blind fire;
-    /// stationary click < deadzone = zero-distance panel) | `"panel_only"` | `"radial_only"`.
+    /// `"radial_or_panel"` (default: hold/drag uses the exact same unified 8-direction wheel as
+    /// long-right-click; quick stationary tap opens Compact Panel) | `"panel_only"` | `"radial_only"`.
     #[serde(default = "default_middle_button_mode")]
     pub middle_button_mode: String,
     #[serde(default)]
@@ -64,6 +63,11 @@ pub struct ActionSettings {
     pub clipboard_auto_paste_window_sec: u64,
     #[serde(default = "default_url_max_encoded_chars")]
     pub url_max_encoded_chars: usize,
+    /// Normal/short URL search open mode: `"direct_url"` (default: directly open with `?q=...`)
+    /// | `"ask_compose"` (open Quick Ask compose card first around selected text)
+    /// | `"copy_and_open_base"` (copy text to clipboard & open blank engine page for Ctrl+V).
+    #[serde(default = "default_url_open_mode")]
+    pub url_open_mode: String,
     /// `"ask"` (default: ask once with a checked "remember" box) | `"copy_and_open_base"` | `"truncate"`.
     #[serde(default = "default_url_overflow_policy")]
     pub url_overflow_policy: String,
@@ -114,6 +118,9 @@ fn default_clipboard_window_sec() -> u64 {
 fn default_url_max_encoded_chars() -> usize {
     1800
 }
+fn default_url_open_mode() -> String {
+    "direct_url".to_string()
+}
 fn default_url_overflow_policy() -> String {
     "ask".to_string()
 }
@@ -139,6 +146,7 @@ impl Default for ActionSettings {
             clipboard_hotkey: default_clipboard_hotkey(),
             clipboard_auto_paste_window_sec: default_clipboard_window_sec(),
             url_max_encoded_chars: default_url_max_encoded_chars(),
+            url_open_mode: default_url_open_mode(),
             url_overflow_policy: default_url_overflow_policy(),
         }
     }
@@ -223,10 +231,10 @@ settings:
   longRightClickEnabled: true
   longRightClickMs: 260
   longRightClickMoveTolerancePx: 8
-  # "radial_hover_exit" (v0.2.1 默认：长按弹8方向轮盘，拖出大边界自动触发，松手按所在扇区触发、中心松手取消) | "panel" (老方式直接弹面板)
+  # "radial_hover_exit" (默认：8 方向轮盘，与中键/侧键完全同一套规则：出虚线外圈自发 / 扇区松手发 / 中心松手取消) | "panel" (老方式直接弹面板)
   longRightClickMode: "radial_hover_exit"
   middleClickEnabled: true
-  # "radial_or_panel" (v0.2.1 默认：按住甩动>=26px秒发8方向轮盘，原地短点开面板；轮盘已开时回中心松手纯取消) | "panel_only" | "radial_only"
+  # "radial_or_panel" (默认：按住/拖出用统一 8 方向轮盘，原地轻点开紧凑面板) | "panel_only" | "radial_only"
   middleButtonMode: "radial_or_panel"
   # 默认关闭：Win10 微信输入法默认使用 Ctrl 切换中英文，避免误触发（如使用其他输入法可按需开启）
   doubleTapCtrlEnabled: false
@@ -242,6 +250,8 @@ settings:
   clipboardHotkey: "Alt+Q"
   clipboardAutoPasteWindowSec: 3
   urlMaxEncodedChars: 1800
+  # "direct_url" (直接带词打开搜索页) | "ask_compose" (先弹出补充提问框再发) | "copy_and_open_base" (复制全文并开空白页直接 Ctrl+V)
+  urlOpenMode: "direct_url"
   # "ask" (首次弹窗确认且默认勾选记住偏好) | "copy_and_open_base" (复制全文直开空白页) | "truncate" (自动截断直搜)
   urlOverflowPolicy: "ask"
 actions:
@@ -612,6 +622,28 @@ pub fn validate_config(config: &ActionsConfig) -> Result<(), ActionsError> {
         return Err(ActionsError::Validation(
             "radialContextMode must be one of: hybrid_anchored, fixed_global, full_context_profiles"
                 .into(),
+        ));
+    }
+    let url_open_mode = config.settings.url_open_mode.trim().to_ascii_lowercase();
+    if !matches!(
+        url_open_mode.as_str(),
+        "" | "direct_url" | "ask_compose" | "copy_and_open_base"
+    ) {
+        return Err(ActionsError::Validation(
+            "urlOpenMode must be one of: direct_url, ask_compose, copy_and_open_base".into(),
+        ));
+    }
+    let url_overflow = config
+        .settings
+        .url_overflow_policy
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        url_overflow.as_str(),
+        "" | "ask" | "copy_and_open_base" | "truncate"
+    ) {
+        return Err(ActionsError::Validation(
+            "urlOverflowPolicy must be one of: ask, copy_and_open_base, truncate".into(),
         ));
     }
     if config.actions.is_empty() {

@@ -93,14 +93,19 @@ describe("v0.2.0/v0.2.1 Scheme B: Zero-Distance Cursor-Anchored Compact Panel", 
     expect(screen.getByTestId("compact-row-0")).toHaveAttribute("aria-selected", "true");
   });
 
-  it("allows 1-click switching between v0.2.0 A+B preset and classic v0.1.4 mode in SetupUpdatePanel", async () => {
+  it("names the bottom button '⚙ 设置', decouples Settings from ContextBanner/StatusBar, supports 4 categorized tabs, and configures short URL open mode + browser", async () => {
     const user = userEvent.setup();
     const api = makeMockApi();
     render(<App api={api} />);
 
-    await waitFor(() => expect(screen.getByTestId("status-setup-btn")).toBeInTheDocument());
-    await user.click(screen.getByTestId("status-setup-btn"));
+    const settingsBtn = await screen.findByTestId("status-setup-btn");
+    expect(settingsBtn).toHaveTextContent("⚙ 设置");
+    expect(settingsBtn).not.toHaveTextContent("更新与插件");
+
+    await user.click(settingsBtn);
     await waitFor(() => expect(screen.getByTestId("setup-interaction-card")).toBeInTheDocument());
+    // Decoupled cleanly: Super Panel ContextBanner & StatusBar must NOT be glued onto Settings!
+    expect(screen.queryByTestId("status-bar")).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId("btn-preset-classic"));
     expect(api.updateTriggerSettings).toHaveBeenCalledWith({
@@ -116,6 +121,18 @@ describe("v0.2.0/v0.2.1 Scheme B: Zero-Distance Cursor-Anchored Compact Panel", 
       panelLayout: "compact_cursor_anchor",
       radialContextMode: "hybrid_anchored",
     });
+
+    // Switch to Tab 2: Search & URL -> verify normal/short URL open mode + browser selector!
+    await user.click(screen.getByTestId("settings-tab-search_url"));
+    await waitFor(() => expect(screen.getByTestId("settings-search-url-page")).toBeInTheDocument());
+
+    await user.selectOptions(screen.getByTestId("select-url-open-mode"), "ask_compose");
+    expect(api.updateTriggerSettings).toHaveBeenLastCalledWith({ urlOpenMode: "ask_compose" });
+
+    await user.selectOptions(screen.getByTestId("select-url-browser"), "chrome");
+    expect(api.updateLocalSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ urlBrowser: "chrome" }),
+    );
   });
 });
 
@@ -206,6 +223,7 @@ describe("v0.2.1 UX fixes: Window-level Esc, Remember URL Overflow, AskComposePa
       overrideText: "用大白话举例解释这个概念\n\n「Rust Ownership & Borrowing」",
       forceTruncateUrl: undefined,
       copyAndOpenBaseUrl: undefined,
+      skipAskCompose: true,
     });
 
     // Re-open and verify window Escape cleanly closes back to caller
@@ -221,7 +239,7 @@ describe("v0.2.1 UX fixes: Window-level Esc, Remember URL Overflow, AskComposePa
     expect(api.hidePanelAndRestoreFocus).toHaveBeenCalled();
   });
 
-  it("renders v0.2.1 hold_drag_auto_outer radial wheel with outer auto-fire ring, center cancel hub, and ↗ 补充提问 slot", async () => {
+  it("renders unified v0.2.2 radial wheel identically across all modes with outer auto-fire ring, initialMove support, and unified center copy", async () => {
     let emitOpen: ((p: RadialOpenPayload) => void) | null = null;
     let emitMove: ((p: RadialMovePayload) => void) | null = null;
 
@@ -252,7 +270,7 @@ describe("v0.2.1 UX fixes: Window-level Esc, Remember URL Overflow, AskComposePa
 
     act(() => {
       emitOpen?.({
-        mode: "hold_drag_auto_outer",
+        mode: "unified",
         slots,
         contextLabel: "选中文本 · 18 字",
         deadzonePx: 26,
@@ -264,6 +282,7 @@ describe("v0.2.1 UX fixes: Window-level Esc, Remember URL Overflow, AskComposePa
 
     expect(screen.getByTestId("radial-context-label")).toHaveTextContent("选中文本 · 18 字");
     expect(screen.getByTestId("radial-hub")).toHaveTextContent("取消");
+    expect(screen.getByTestId("radial-hub")).toHaveTextContent("松手取消");
     expect(screen.getByTestId("radial-outer-ring")).toBeInTheDocument();
     expect(screen.getByTestId("radial-sector-1")).toHaveTextContent("补充提问");
 
@@ -271,7 +290,24 @@ describe("v0.2.1 UX fixes: Window-level Esc, Remember URL Overflow, AskComposePa
       emitMove?.({ dx: 55, dy: -55, sector: 1 });
     });
     expect(screen.getByTestId("radial-sector-1")).toHaveAttribute("data-active", "true");
-    expect(screen.getByTestId("radial-hub")).toHaveTextContent("松手触发");
+    expect(screen.getByTestId("radial-hub")).toHaveTextContent("松手/出圈发");
+
+    // Verify opening with initialMove (e.g. Middle/Side drag crossing deadzone) immediately highlights sector & shows outer ring
+    act(() => {
+      emitOpen?.({
+        mode: "hold_flick_release",
+        slots,
+        contextLabel: "选中文本 · 18 字",
+        deadzonePx: 26,
+        hoverTriggerPx: 128,
+        windowSize: 320,
+        theme: "light",
+        initialMove: { dx: 0, dy: -45, sector: 0 },
+      });
+    });
+    expect(screen.getByTestId("radial-outer-ring")).toBeInTheDocument();
+    expect(screen.getByTestId("radial-sector-0")).toHaveAttribute("data-active", "true");
+    expect(screen.getByTestId("radial-hub")).toHaveTextContent("松手/出圈发");
 
     fireEvent.click(screen.getByTestId("radial-sector-1"));
     expect(api.commitRadialSector).toHaveBeenCalledWith(1);

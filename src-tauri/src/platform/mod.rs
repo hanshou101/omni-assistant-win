@@ -389,13 +389,21 @@ pub fn clean_clipboard_to_plain_text() -> Result<String, String> {
 }
 
 pub fn open_external_url(url: &str) -> Result<(), String> {
+    open_external_url_with_browser(url, "system", None)
+}
+
+pub fn open_external_url_with_browser(
+    url: &str,
+    browser: &str,
+    custom_path: Option<&str>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::system_actions::open_external_url(url)
+        windows::system_actions::open_external_url_with_browser(url, browser, custom_path)
     }
     #[cfg(not(windows))]
     {
-        let _ = url;
+        let _ = (url, browser, custom_path);
         Ok(())
     }
 }

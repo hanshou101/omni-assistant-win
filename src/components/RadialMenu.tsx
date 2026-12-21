@@ -21,7 +21,7 @@ const PREVIEW_SLOTS: RadialSlotItem[] = [
 ];
 
 const INITIAL_OPEN: RadialOpenPayload = {
-  mode: "hold_drag_auto_outer",
+  mode: "unified",
   slots: PREVIEW_SLOTS,
   contextLabel: "8 方向轮盘",
   deadzonePx: 26,
@@ -74,7 +74,7 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
           if (!active) return;
           setOpenData(payload);
           setMode(payload.mode);
-          setMove({ dx: 0, dy: 0, sector: null });
+          setMove(payload.initialMove ?? { dx: 0, dy: 0, sector: null });
         }),
         api.onRadialMove((m) => {
           if (!active) return;
@@ -122,20 +122,17 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
   const px = cx + (clampedDist > 0 ? Math.cos(pointerAngle) * clampedDist : 0);
   const py = cy + (clampedDist > 0 ? Math.sin(pointerAngle) * clampedDist : 0);
 
-  const isDragAutoOuter = mode === "hold_drag_auto_outer";
+  // Unified v0.2.2 wheel: Right-button, Middle-button, and Side-button ALL share the exact same
+  // visual outer auto-trigger boundary and center copy — zero button-specific cognitive burden.
   const activeSector = move.sector;
+  void mode;
 
   const centerText =
     activeSector !== null && openData.slots[activeSector]
       ? openData.slots[activeSector].dir
       : "取消";
 
-  const centerSubText =
-    activeSector !== null
-      ? "松手触发"
-      : isDragAutoOuter
-        ? "拖出外圈自发"
-        : "松手取消";
+  const centerSubText = activeSector !== null ? "松手/出圈发" : "松手取消";
 
   return (
     <div
@@ -207,15 +204,13 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
           })}
         </g>
 
-        {isDragAutoOuter && (
-          <circle
-            cx={cx}
-            cy={cy}
-            r={outerTriggerR}
-            className="radial-hover-ring is-armed"
-            data-testid="radial-outer-ring"
-          />
-        )}
+        <circle
+          cx={cx}
+          cy={cy}
+          r={outerTriggerR}
+          className="radial-hover-ring is-armed"
+          data-testid="radial-outer-ring"
+        />
 
         <g
           className="radial-hub"
