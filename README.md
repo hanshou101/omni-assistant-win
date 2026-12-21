@@ -1,13 +1,40 @@
 # 万能助手 (OmniAssistant) — Windows Native Engine
 
-基于 **Rust + Tauri v2** 构建的 Windows 原生桌面超级面板与多模态效率引擎，灵感源自 uTools / Quicker / Snipaste，支持独立秒开与 Obsidian 兄弟插件双向联动。
+基于 **Rust + Tauri v2 + React/TypeScript/Vite** 构建的 Windows 原生桌面超级面板与多模态效率引擎，灵感源自 uTools / Quicker / Snipaste，支持 Obsidian 关闭时 100% 独立秒开与 Obsidian 开启时零切窗双向联动。
 
-## 核心特性
+## 核心特性（Wave 1-A）
 
-- **多模态指针上下文感知**：独立线程 `WH_MOUSE_LL`（长按右键 / 鼠标中键）与剪贴板 3 秒自动带入快捷键，结合 UI Automation（`TextPattern` / `ElementFromPoint`）、COM `IShellWindows`（含 `SWC_DESKTOP` 桌面图标无剪贴板读取）与终端 `SIGINT` 防护。
-- **Windows 10 原生右键集成**：免管理员写入 `HKCU` 注册表级联菜单（一键安装 / 卸载），支持文件、文件夹与桌面背景右键直达。
-- **Obsidian 关闭时 100% 独立秒开**：L1 动作（`Google AI Search udm=50`、多 AI 快捷搜索、Win10 原生免费离线 OCR `Windows.Media.Ocr`、VLM 看图问答、吸框截图贴图 Pin、离线二维码扫描、屏幕取色、窗口置顶等）脱离 Obsidian 独立运行；Obsidian 开启时经 `127.0.0.1` Loopback API 零切窗联动知识库。
-- **声明式动作注册表**：单文件 `actions.yaml` 定义所有触发上下文、URL 模板、多模态动作与知识库联动。
+- **低开销托盘常驻与 WebView2 内存降载**：关闭窗口自动隐藏至系统托盘；隐藏超过 60 秒主动调用 `ICoreWebView2_19::SetMemoryUsageTargetLevel(Low)`，唤起前切回 `Normal`。
+- **独立 OS 线程 `WH_MOUSE_LL` 钩子**：默认长按右键（≥260ms、移动容差 ≤8px）或点击鼠标中键唤起游标旁高 DPI 多屏超级面板；短按右键与右键拖拽原样放行，回调微秒级非阻塞返回。
+- **分层多模态上下文捕获（`ContextPayload` v1.0）**：
+  - 桌面图标与资源管理器选定文件：COM `IShellWindows`（含 `SWC_DESKTOP = 8`）零剪贴板读取路径与分类。
+  - 跨软件选中文本：优先 `IUIAutomation` `TextPattern.GetSelection()`；终端黑名单（`wt.exe`/`cmd.exe`/`powershell.exe`/`pwsh.exe`/`bash.exe`/`ssh.exe` 等）**严格禁止模拟 `Ctrl+C`** 防发 `SIGINT`；非终端窗口采用 `GetClipboardSequenceNumber()` + 纯 `CF_UNICODETEXT` 备份还原。
+  - 剪贴板 3 秒自动带入全局快捷键（默认 `Alt+Q`），支持文本 / URL / 位图 / 文件列表多格式感知。
+  - 预探游标处 `IUIAutomation::ElementFromPoint` 元素矩形与像素色值（`targetRect` / `pixelHex`），供 Wave 2 多模态无缝消费。
+- **Win10 原生 `HKCU` 级联右键菜单（免管理员权限）**：托盘或面板一键写入 / 干净卸载 `HKCU\Software\Classes\{*,Directory,Directory\Background,DesktopBackground}\shell\OmniAssistant`。
+- **声明式 `actions.yaml` 与 L1/L2 动作执行器**：
+  - 首次启动自动在 `%LOCALAPPDATA%\OmniAssistant\actions.yaml`（可通过 `OMNI_ASSISTANT_HOME` 覆写）生成默认动作表，支持文件监听热重载。
+  - **L1 独立秒开**：Google AI 搜索 (`udm=50`)、Google 纯网页 (`udm=14`)、Perplexity、ChatGPT、Claude、Grok、双引擎并发对比、窗口置顶 (`HWND_TOPMOST`)、洗净剪贴板纯文本、复制选中文件完整路径、选中目录开终端；超 `urlMaxEncodedChars` 显式弹窗确认，严禁静默丢字。
+  - **L2 Obsidian 桥接**：仅连 `127.0.0.1` + Bearer Token，支持收入 2A-META 收件箱（离线可直写本地 Vault）、面板内嵌查《不贰过》（未命中一键转 `udm=50`）、文件归档与驾驶舱命令。
+  - 预留 Wave 2 六大多模态扩展槽（离线 OCR、VLM 看图问答、吸框贴图、二维码识别、取色放大镜、多模态文件处理）。
+
+## 本地开发与验证
+
+```bash
+# 前端类型检查、单元测试与构建
+npm ci
+npm run typecheck
+npm test
+npm run build
+
+# Rust 格式检查、Clippy 与单元测试 / 属性测试 (PBT)
+cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# Windows 本地打包（NSIS 安装包 + 便携 .exe）
+npx tauri build --bundles nsis
+```
 
 ## 架构与协议
 

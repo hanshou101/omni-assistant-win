@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { buildActionFunnel, detectPrefixDispatch } from "../lib/funnel";
+import { fuzzyScore, toPinyinInitials } from "../lib/pinyin";
+import type { ActionsConfig } from "../types/protocol";
+
+const SAMPLE_CONFIG: ActionsConfig = {
+  version: 1,
+  settings: {
+    longRightClickMs: 260,
+    longRightClickMoveTolerancePx: 8,
+    middleClickEnabled: true,
+    clipboardHotkey: "Alt+Q",
+    clipboardAutoPasteWindowSec: 3,
+    urlMaxEncodedChars: 1800,
+  },
+  actions: [
+    {
+      id: "google-ai-search",
+      name: "Google AI 搜索",
+      description: "直开 udm=50",
+      prefix: "ai",
+      icon: "sparkles",
+      layer: "L1",
+      pinToSuperPanel: true,
+      contexts: ["text", "url"],
+      kind: "url",
+      template: "https://www.google.com/search?udm=50&q={{encoded_text}}",
+    },
+    {
+      id: "perplexity-search",
+      name: "Perplexity 检索",
+      prefix: "pp",
+      icon: "search",
+      layer: "L1",
+      pinToSuperPanel: false,
+      contexts: ["text", "url"],
+      kind: "url",
+      template: "https://www.perplexity.ai/search?q={{encoded_text}}",
+    },
+    {
+      id: "obsidian-buerguo",
+      name: "查《不贰过》",
+      prefix: "bg",
+      icon: "book",
+      layer: "L2",
+      pinToSuperPanel: true,
+      contexts: ["text", "url", "empty"],
+      kind: "obsidian_buerguo",
+    },
+    {
+      id: "win-copy-path",
+      name: "复制选中文件完整路径",
+      prefix: "path",
+      icon: "copy",
+      layer: "L1",
+      pinToSuperPanel: true,
+      contexts: ["files"],
+      kind: "win_system",
+      systemAction: "copy_file_paths",
+    },
+    {
+      id: "ocr-local-slot",
+      name: "离线 OCR 提取文字",
+      prefix: "ocr",
+      icon: "scan",
+      layer: "L1",
+      pinToSuperPanel: false,
+      contexts: ["image", "files", "empty"],
+      kind: "ocr_local",
+      extensionSlot: "wave2.ocr_local",
+    },
+  ],
+};
+
+describe("pinyin & fuzzy search", () => {
+  it("extracts pinyin initials for Chinese action names", () => {
+    expect(toPinyinInitials("复制选中文件完整路径")).toContain("fzxzw");
+    expect(fuzzyScore("查《不贰过》", "beg")).toBeGreaterThan(0);
+    expect(fuzzyScore("复制选中文件完整路径", "fzl")).toBeGreaterThan(0);
+  });
+});
+
+describe("3-tier funnel & prefix dispatch", () => {
+  it("routes prefix commands like `ai <query>` and `bg <query>` directly", () => {
+    const ai = detectPrefixDispatch(SAMPLE_CONFIG.actions, "ai Rust Tauri v2");
+    expect(ai?.action.id).toBe("google-ai-search");
+    expect(ai?.argument).toBe("Rust Tauri v2");
+
+    const bg = detectPrefixDispatch(SAMPLE_CONFIG.actions, "BG SIGINT 保护");
+    expect(bg?.action.id).toBe("obsidian-buerguo");
+    expect(bg?.argument).toBe("SIGINT 保护");
+  });
+
+  it("organizes text context into pinned and recommended tiers while excluding files-only actions", () => {
+    const funnel = buildActionFunnel(SAMPLE_CONFIG, "text", "");
+    expect(funnel.groups.map((g) => g.id)).toEqual(["pinned", "recommended"]);
+    expect(funnel.groups[0].items.map((a) => a.id)).toEqual([
+      "google-ai-search",
+      "obsidian-buerguo",
+    ]);
+    expect(funnel.groups[1].items.map((a) => a.id)).toEqual(["perplexity-search"]);
+    expect(funnel.flatItems.some((a) => a.id === "win-copy-path")).toBe(false);
+  });
+
+  it("places Wave 2 slots in a dedicated group for files context", () => {
+    const funnel = buildActionFunnel(SAMPLE_CONFIG, "files", "");
+    expect(funnel.groups.map((g) => g.id)).toEqual(["pinned", "wave2"]);
+    expect(funnel.groups[0].items[0].id).toBe("win-copy-path");
+    expect(funnel.groups[1].items[0].id).toBe("ocr-local-slot");
+  });
+
+  it("supports pinyin search across all actions", () => {
+    const funnel = buildActionFunnel(SAMPLE_CONFIG, "empty", "beg");
+    expect(funnel.flatItems.map((a) => a.id)).toContain("obsidian-buerguo");
+  });
+});

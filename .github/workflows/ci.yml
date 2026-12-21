@@ -1,0 +1,100 @@
+name: Windows CI & Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-build-and-test:
+    name: Windows (Rust + Tauri v2 + React)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend typecheck, unit tests, and production build
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Rust format check
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+
+      - name: Rust clippy (-D warnings)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Rust unit & property tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+
+      - name: Build Tauri Windows binary & NSIS installer
+        run: npx tauri build --bundles nsis
+
+      - name: Package versioned artifacts with SHA256
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $version = $pkg.version
+          $outDir = "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $portableSrc = "src-tauri/target/release/omni-assistant.exe"
+          if (-not (Test-Path $portableSrc)) {
+            throw "Expected portable executable not found at $portableSrc"
+          }
+          Copy-Item $portableSrc "$outDir/OmniAssistant-$version-x64-portable.exe"
+
+          $nsisFiles = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
+          if (-not $nsisFiles) {
+            throw "Expected NSIS installer .exe not found under src-tauri/target/release/bundle/nsis"
+          }
+          foreach ($f in $nsisFiles) {
+            Copy-Item $f.FullName "$outDir/$($f.Name)"
+          }
+
+          $checksumLines = @()
+          Get-ChildItem -Path $outDir -Filter "*.exe" | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $($_.Name)"
+          }
+          Set-Content -Path "$outDir/SHA256SUMS.txt" -Value $checksumLines -Encoding utf8
+          Write-Host "Packaged release artifacts for v${version}:"
+          Get-Content "$outDir/SHA256SUMS.txt"
+          "ARTIFACT_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: omni-assistant-win-v${{ env.ARTIFACT_VERSION }}-windows-x64
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 30
