@@ -331,10 +331,12 @@ mod tests {
             prop_assert!(p.x + p.width <= mon_x + mon_w);
             prop_assert!(p.y + p.height <= mon_y + mon_h);
 
-            // When cursor is well inside vertical margins, Row #1 center lands directly at cursor.y!
-            let margin = (60.0 * scale).round() as i32;
-            if cy >= mon_y + margin && cy <= mon_y + mon_h - margin && p.height + margin < mon_h {
-                let half_row = ((40.0 * 0.5 + 5.0) * scale).round() as i32;
+            // Whenever either downward or upward placement fits completely inside the monitor
+            // without clamping, Row #1 center MUST land directly under cursor.y (<= 2px rounding).
+            let half_row = ((40.0 * 0.5 + 5.0) * scale).round() as i32;
+            let fits_down = cy - half_row >= mon_y && cy - half_row + p.height <= mon_y + mon_h;
+            let fits_up = cy + half_row <= mon_y + mon_h && cy + half_row - p.height >= mon_y;
+            if fits_down || fits_up {
                 let row1_center_y = if p.reverse_order {
                     p.y + p.height - half_row
                 } else {
