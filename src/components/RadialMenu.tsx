@@ -11,21 +11,21 @@ const ANGLES_DEG = [-90, -45, 0, 45, 90, 135, 180, -135];
 
 const PREVIEW_SLOTS: RadialSlotItem[] = [
   { index: 0, dir: "↑", actionId: "google-ai-search", label: "Google AI", subtitle: "udm=50", icon: "sparkles", isOpenPanel: false },
-  { index: 1, dir: "↗", actionId: "dual-ai-compare", label: "双引擎", subtitle: "AI + Px", icon: "columns", isOpenPanel: false },
+  { index: 1, dir: "↗", actionId: "__ask_google_ai__", label: "补充提问", subtitle: "带选字问 AI", icon: "message", isOpenPanel: false },
   { index: 2, dir: "→", actionId: "obsidian-buerguo", label: "不贰过", subtitle: "beg 避坑", icon: "book", isOpenPanel: false },
   { index: 3, dir: "↘", actionId: "obsidian-inbox", label: "收件箱", subtitle: "2A-META", icon: "inbox", isOpenPanel: false },
-  { index: 4, dir: "↓", actionId: "vlm-ask-slot", label: "AI 看图", subtitle: "VLM 解释", icon: "eye", isOpenPanel: false },
+  { index: 4, dir: "↓", actionId: "dual-ai-compare", label: "双引擎", subtitle: "AI + Px", icon: "columns", isOpenPanel: false },
   { index: 5, dir: "↙", actionId: "google-web-udm14", label: "纯网页", subtitle: "udm=14", icon: "globe", isOpenPanel: false },
   { index: 6, dir: "←", actionId: "snip-pin-slot", label: "吸框贴图", subtitle: "Pin", icon: "scissors", isOpenPanel: false },
   { index: 7, dir: "↖", actionId: "__open_full_panel__", label: "全量面板", subtitle: "搜索全部", icon: "search", isOpenPanel: true },
 ];
 
 const INITIAL_OPEN: RadialOpenPayload = {
-  mode: "hold_flick_release",
+  mode: "hold_drag_auto_outer",
   slots: PREVIEW_SLOTS,
   contextLabel: "8 方向轮盘",
   deadzonePx: 26,
-  hoverTriggerPx: 58,
+  hoverTriggerPx: 128,
   windowSize: 320,
   theme: "system",
 };
@@ -112,30 +112,30 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
   const cy = size / 2;
   const outerR = Math.round(size * 0.42); // ~134px on 320x320, leaving crisp top clearance for context pill
   const deadR = Math.max(22, Math.min(44, openData.deadzonePx || 26));
-  const hoverR = Math.max(deadR + 16, Math.min(outerR - 14, openData.hoverTriggerPx || 58));
+  const outerTriggerR = Math.max(
+    deadR + 24,
+    Math.min(outerR + 2, openData.hoverTriggerPx || 128),
+  );
 
   const clampedDist = Math.min(outerR - 4, Math.hypot(move.dx, move.dy));
   const pointerAngle = Math.atan2(move.dy, move.dx);
   const px = cx + (clampedDist > 0 ? Math.cos(pointerAngle) * clampedDist : 0);
   const py = cy + (clampedDist > 0 ? Math.sin(pointerAngle) * clampedDist : 0);
 
-  const isWaitingRelease = mode === "hover_exit_waiting_release";
-  const isHoverActive = mode === "hover_exit_active";
-  const activeSector = isWaitingRelease ? null : move.sector;
+  const isDragAutoOuter = mode === "hold_drag_auto_outer";
+  const activeSector = move.sector;
 
-  const centerText = isWaitingRelease
-    ? "松开右键"
-    : activeSector !== null && openData.slots[activeSector]
+  const centerText =
+    activeSector !== null && openData.slots[activeSector]
       ? openData.slots[activeSector].dir
-      : isHoverActive
-        ? "轻滑触发"
-        : "取消";
+      : "取消";
 
-  const centerSubText = isWaitingRelease
-    ? "再轻滑触发"
-    : isHoverActive && activeSector === null
-      ? "越虚线即发"
-      : "";
+  const centerSubText =
+    activeSector !== null
+      ? "松手触发"
+      : isDragAutoOuter
+        ? "拖出外圈自发"
+        : "松手取消";
 
   return (
     <div
@@ -182,7 +182,7 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
             const d = `M ${x1} ${y1} L ${x2} ${y2} A ${outerR} ${outerR} 0 0 1 ${x3} ${y3} L ${x4} ${y4} A ${deadR} ${deadR} 0 0 0 ${x1} ${y1} Z`;
 
             const isActive = activeSector === i;
-            const midR = deadR + (outerR - deadR) * 0.61;
+            const midR = deadR + (outerR - deadR) * 0.59;
             const rad = (angle * Math.PI) / 180;
             const lx = cx + midR * Math.cos(rad);
             const ly = cy + midR * Math.sin(rad);
@@ -193,11 +193,7 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
                 className={`radial-wedge ${isActive ? "is-active" : ""} ${slot.isOpenPanel ? "is-panel-slot" : ""}`}
                 data-testid={`radial-sector-${i}`}
                 data-active={isActive ? "true" : "false"}
-                onClick={() => {
-                  if (!isWaitingRelease) {
-                    void api.commitRadialSector(i);
-                  }
-                }}
+                onClick={() => void api.commitRadialSector(i)}
               >
                 <path d={d} className="radial-wedge-path" />
                 <text x={lx} y={ly - 2} textAnchor="middle" className="radial-wedge-title">
@@ -211,12 +207,13 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
           })}
         </g>
 
-        {(isHoverActive || isWaitingRelease) && (
+        {isDragAutoOuter && (
           <circle
             cx={cx}
             cy={cy}
-            r={hoverR}
-            className={`radial-hover-ring ${isWaitingRelease ? "is-locked" : "is-armed"}`}
+            r={outerTriggerR}
+            className="radial-hover-ring is-armed"
+            data-testid="radial-outer-ring"
           />
         )}
 
@@ -225,12 +222,7 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
           data-testid="radial-hub"
           onClick={() => void api.cancelRadialMenu()}
         >
-          <circle
-            cx={cx}
-            cy={cy}
-            r={deadR}
-            className={`radial-hub-circle ${isWaitingRelease ? "is-waiting" : ""}`}
-          />
+          <circle cx={cx} cy={cy} r={deadR} className="radial-hub-circle" />
           <text
             x={cx}
             y={centerSubText ? cy - 2 : cy + 4}

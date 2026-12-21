@@ -88,16 +88,17 @@ settings:
   clipboardHotkey: "Alt+Q"
   clipboardAutoPasteWindowSec: 5
   urlMaxEncodedChars: 1800
-  # v0.2.0 极速交互字段（可选，缺省按以下推荐默认值回填，完全兼容 v0.1.x 配置）
-  longRightClickMode: "radial_hover_exit"  # "radial_hover_exit" | "panel"
-  middleButtonMode: "radial_or_panel"      # "radial_or_panel" | "panel_only" | "radial_only"
+  urlOverflowPolicy: "ask"                 # "ask" (首次弹窗确认且默认记住) | "copy_and_open_base" | "truncate"
+  # v0.2.0/v0.2.1 极速交互字段（可选，缺省按以下推荐默认值回填，完全兼容 v0.1.x 配置）
+  longRightClickMode: "radial_hover_exit"  # "radial_hover_exit" (长按弹轮盘：出大边界自发，松手按区发，中心取消) | "panel"
+  middleButtonMode: "radial_or_panel"      # "radial_or_panel" (甩轮盘/短点面板，轮盘中心松手纯取消) | "panel_only" | "radial_only"
   sideButtonMode: "radial"                 # "radial" | "panel"
   panelLayout: "compact_cursor_anchor"     # "compact_cursor_anchor" | "classic_full"
-  radialDeadzonePx: 26                     # 10..120，中心死区半径（逻辑 px）
-  radialHoverTriggerPx: 58                 # 24..220（且须 > radialDeadzonePx），轻滑越环自动触发半径
+  radialDeadzonePx: 26                     # 12..80，中心死区半径（逻辑 px，按 DPI 自动缩放）
+  radialHoverTriggerPx: 128                # 32..220（且须 > radialDeadzonePx），长按右键拖出大边界自动触发半径（逻辑 px）
   radialContextMode: "hybrid_anchored"     # "hybrid_anchored" | "fixed_global" | "full_context_profiles"
   radialSlots:                             # 可选：自定义 8 方向动作 ID（按 ↑↗→↘↓↙←↖ 顺时针 8 槽）
-    global: []                             # 可省略；"__open_full_panel__" 表示展开全量搜索面板
+    global: []                             # "__open_full_panel__" 展开全量面板；"__ask_google_ai__" 打开带选字补充提问框
     text: []
     image: []
     files: []
@@ -121,8 +122,9 @@ actions:
 > **动作项可选扩展字段（双端无损往返）**：`description`、`prefix`、`aliases`（字符串数组）、`icon`、`enabled`（默认 `true`）、`template`（`kind: url` 必填）、`templates`（`kind: url_multi` 必填）、`longTextFallback`、`systemAction`（`kind: win_system` 必填）、`commandId`（`kind: obsidian_cockpit` 必填）、`prompt`（`kind: vlm_ask` 默认提示词）、`extensionSlot`（`kind: file_process` 未来模态扩展槽）。
 > **URL 模板占位符**：`{{encoded_text}}`（严格 `encodeURIComponent`）、`{{encoded_url}}`、`{{url}}`，原始文本同时兼容 `{{text}}` 与 `{{raw_text}}`。
 > **设置数值校验区间**：`longRightClickMs` `80..3000`、`longRightClickMoveTolerancePx` `0..200`、`clipboardAutoPasteWindowSec` `0..60`、`urlMaxEncodedChars` `64..32000`、`radialDeadzonePx` `10..120`、`radialHoverTriggerPx` `24..220`（且 `radialHoverTriggerPx > radialDeadzonePx`）；`actions` 列表不可为空。
-> **v0.2.0 交互枚举校验**：
-> - `longRightClickMode`: `"radial_hover_exit"`（默认，长按右键满阈值弹 8 方向轮盘，松开右键后轻滑越环免点触发，同步双层抑制 AHK 残留滚轮）| `"panel"`（v0.1.4 经典直接弹面板）
+> **v0.2.0 / v0.2.1 交互与效率枚举校验**：
+> - `urlOverflowPolicy`: `"ask"`（默认，首次超长弹窗确认且默认勾选「记住本次偏好」）| `"copy_and_open_base"`（自动复制全文并直开目标空白页，零丢字免弹窗）| `"truncate"`（自动安全截断并直搜）
+> - `longRightClickMode`: `"radial_hover_exit"`（默认：长按满 260ms 弹居中透明轮盘，拖出大边界 ≥128px 自动触发；松开右键落在扇区即触发、停在中心死区即取消）| `"panel"`（v0.1.4 经典直接弹面板）
 > - `middleButtonMode`: `"radial_or_panel"`（默认，按住甩动 ≥ 死区 0ms 盲操触发，原地短按弹面板）| `"panel_only"` | `"radial_only"`
 > - `sideButtonMode`: `"radial"` | `"panel"`
 > - `panelLayout`: `"compact_cursor_anchor"`（默认，指针即首项 0px 位移紧凑面板，近底边自动翻转且列表倒序）| `"classic_full"`（经典 620×540 大面板）

@@ -101,6 +101,7 @@ export type ActionKind =
 
 export type RadialInteractionMode =
   | "hold_flick_release"
+  | "hold_drag_auto_outer"
   | "hover_exit_waiting_release"
   | "hover_exit_active";
 
@@ -159,6 +160,7 @@ export interface ActionSettings {
   clipboardHotkey: string;
   clipboardAutoPasteWindowSec: number;
   urlMaxEncodedChars: number;
+  urlOverflowPolicy?: "ask" | "copy_and_open_base" | "truncate" | string;
 }
 
 export interface UpdateTriggerSettingsRequest {
@@ -175,6 +177,8 @@ export interface UpdateTriggerSettingsRequest {
   radialDeadzonePx?: number;
   radialHoverTriggerPx?: number;
   radialContextMode?: string;
+  urlOverflowPolicy?: string;
+  urlMaxEncodedChars?: number;
 }
 
 export interface ActionItem {
@@ -646,6 +650,11 @@ export type ActionExecutionResult =
   | {
       kind: "qr_result";
       result: QrScanResult;
+    }
+  | {
+      kind: "open_ask_compose";
+      initialTargetActionId: string;
+      quotedText: string;
     }
   | OpenVlmBubblePayload
   | FileProcessPanelPayload

@@ -9,6 +9,10 @@ use crate::core::protocol::{ContextKind, CursorPos, ScreenRect};
 /// Special reserved action ID for the fixed radial sector (`↖`) that expands the full Super Panel.
 pub const OPEN_FULL_PANEL_ACTION_ID: &str = "__open_full_panel__";
 
+/// Special reserved action ID for the Quick Ask Compose card (add your own question around
+/// selected text and send straight to Google AI `udm=50` / dual AI).
+pub const ASK_AI_COMPOSE_ACTION_ID: &str = "__ask_google_ai__";
+
 /// Logical square side length (px) of the transparent 8-direction radial overlay window.
 pub const RADIAL_WINDOW_LOGICAL_SIZE: i32 = 320;
 
@@ -23,11 +27,12 @@ pub const RADIAL_ANGLES_DEG: [f64; 8] = [-90.0, -45.0, 0.0, 45.0, 90.0, 135.0, 1
 pub enum RadialInteractionMode {
     /// Middle / Side button hold → flick past deadzone → release to commit (0ms latency).
     HoldFlickRelease,
-    /// Long-right-click timer popped the wheel while RButton is still physically held;
-    /// sectors stay locked until physical RButton lifts so AHK drag-scroll never fires.
+    /// v0.2.1 Long-right-click hold → drag past outer boundary auto-commits; release on a sector
+    /// commits; release inside center deadzone cancels cleanly (zero lingering hover trap).
+    HoldDragAutoOuter,
+    /// Legacy alias kept for protocol compatibility.
     HoverExitWaitingRelease,
-    /// Physical RButton has lifted cleanly (AHK exited); gliding past `hover_trigger_px`
-    /// auto-commits the sector with zero left-click needed.
+    /// Legacy alias kept for protocol compatibility.
     HoverExitActive,
 }
 
@@ -163,10 +168,10 @@ fn default_slot_ids_for_profile(profile_key: &str) -> [&'static str; 8] {
         // "text" / "default" (also used for fixed_global)
         _ => [
             "google-ai-search",
-            "dual-ai-compare",
+            ASK_AI_COMPOSE_ACTION_ID,
             "obsidian-buerguo",
             "obsidian-inbox",
-            "vlm-ask-slot",
+            "dual-ai-compare",
             "google-web-udm14",
             "snip-pin-slot",
             OPEN_FULL_PANEL_ACTION_ID,
@@ -238,6 +243,18 @@ fn open_panel_slot(index: usize) -> RadialSlotItem {
     }
 }
 
+fn ask_compose_slot(index: usize) -> RadialSlotItem {
+    RadialSlotItem {
+        index,
+        dir: RADIAL_DIRECTIONS[index].to_string(),
+        action_id: ASK_AI_COMPOSE_ACTION_ID.to_string(),
+        label: "补充提问".to_string(),
+        subtitle: "带选字问 AI".to_string(),
+        icon: "message".to_string(),
+        is_open_panel: false,
+    }
+}
+
 /// Resolve exactly 8 radial wheel slots for the given `context_kind` and user configuration:
 /// - Honors custom `settings.radial_slots[profile_key]` (or `["default"]`) when configured.
 /// - In `hybrid_anchored` (default), guarantees index 7 (`↖`) stays anchored to `__open_full_panel__`
@@ -284,6 +301,11 @@ pub fn resolve_radial_slots(cfg: &ActionsConfig, context_kind: ContextKind) -> V
         if wanted_id == OPEN_FULL_PANEL_ACTION_ID {
             used_ids.insert(OPEN_FULL_PANEL_ACTION_ID.to_string());
             resolved[idx] = Some(open_panel_slot(idx));
+            continue;
+        }
+        if wanted_id == ASK_AI_COMPOSE_ACTION_ID {
+            used_ids.insert(ASK_AI_COMPOSE_ACTION_ID.to_string());
+            resolved[idx] = Some(ask_compose_slot(idx));
             continue;
         }
         if let Some(act) = cfg.actions.iter().find(|a| a.enabled && a.id == *wanted_id) {
@@ -367,6 +389,7 @@ mod tests {
         let text_slots = resolve_radial_slots(&cfg, ContextKind::Text);
         assert_eq!(text_slots.len(), 8);
         assert_eq!(text_slots[0].action_id, "google-ai-search");
+        assert_eq!(text_slots[1].action_id, ASK_AI_COMPOSE_ACTION_ID);
         assert_eq!(text_slots[2].action_id, "obsidian-buerguo");
         assert_eq!(text_slots[7].action_id, OPEN_FULL_PANEL_ACTION_ID);
         assert!(text_slots[7].is_open_panel);

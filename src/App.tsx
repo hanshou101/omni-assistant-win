@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionRow } from "./components/ActionRow";
+import { AskComposePanel } from "./components/AskComposePanel";
 import { BuErGuoPanel } from "./components/BuErGuoPanel";
 import { ContextBanner } from "./components/ContextBanner";
 import { FileProcessPanel } from "./components/FileProcessPanel";
@@ -251,6 +252,11 @@ type ActiveSubpanel =
       data: FileProcessPanelPayload;
     }
   | {
+      kind: "ask_compose";
+      initialTargetActionId: string;
+      quotedText: string;
+    }
+  | {
       kind: "setup_update";
     };
 
@@ -277,7 +283,8 @@ export function App({ api: injectedApi }: AppProps) {
 
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
-  const [appVersion, setAppVersion] = useState("0.2.0");
+  const directResultModalRef = useRef<boolean>(false);
+  const [appVersion, setAppVersion] = useState("0.2.1");
   const [compactMode, setCompactMode] = useState(false);
   const [reverseOrder, setReverseOrder] = useState(false);
   const suppressWheelUntilRef = useRef<number>(0);
@@ -318,7 +325,8 @@ export function App({ api: injectedApi }: AppProps) {
   }, [settings.theme]);
 
   const openSubpanelExpanded = useCallback(
-    (next: ActiveSubpanel | null) => {
+    (next: ActiveSubpanel | null, openedDirectly = false) => {
+      directResultModalRef.current = Boolean(next && openedDirectly);
       if (next && compactMode) {
         setCompactMode(false);
         setReverseOrder(false);
@@ -328,6 +336,23 @@ export function App({ api: injectedApi }: AppProps) {
     },
     [api, compactMode],
   );
+
+  const dismissSubpanelOrClose = useCallback(() => {
+    const wasDirect = directResultModalRef.current;
+    directResultModalRef.current = false;
+    setSubpanel(null);
+    if (wasDirect) {
+      void api.hidePanelAndRestoreFocus();
+      return;
+    }
+    window.setTimeout(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+      } else {
+        compactRootRef.current?.focus();
+      }
+    }, 0);
+  }, [api]);
 
   const expandToFullPanel = useCallback(
     (initialChar?: string) => {
@@ -350,6 +375,7 @@ export function App({ api: injectedApi }: AppProps) {
       action: ActionItem | null,
       res: ActionExecutionResult,
       overrideText?: string,
+      openedDirectly = false,
     ) => {
       switch (res.kind) {
         case "opened_urls":
@@ -359,34 +385,50 @@ export function App({ api: injectedApi }: AppProps) {
           }
           break;
         case "url_length_exceeded":
-          openSubpanelExpanded({
-            kind: "longtext",
-            actionId: res.actionId,
-            actionName: res.actionName,
-            overrideText,
-            outcome: res.outcome,
-          });
+          openSubpanelExpanded(
+            {
+              kind: "longtext",
+              actionId: res.actionId,
+              actionName: res.actionName,
+              overrideText,
+              outcome: res.outcome,
+            },
+            openedDirectly,
+          );
+          break;
+        case "open_ask_compose":
+          openSubpanelExpanded(
+            {
+              kind: "ask_compose",
+              initialTargetActionId: res.initialTargetActionId,
+              quotedText: res.quotedText,
+            },
+            openedDirectly,
+          );
           break;
         case "bu_er_guo_results":
-          openSubpanelExpanded({
-            kind: "buerguo",
-            query: res.query,
-            hits: res.hits,
-            offline: res.offline,
-            message: res.message,
-          });
+          openSubpanelExpanded(
+            {
+              kind: "buerguo",
+              query: res.query,
+              hits: res.hits,
+              offline: res.offline,
+              message: res.message,
+            },
+            openedDirectly,
+          );
           break;
         case "ocr_result":
-          openSubpanelExpanded({ kind: "ocr", result: res.result });
+          openSubpanelExpanded({ kind: "ocr", result: res.result }, openedDirectly);
           break;
         case "qr_result":
-          openSubpanelExpanded({ kind: "qr", result: res.result });
+          openSubpanelExpanded({ kind: "qr", result: res.result }, openedDirectly);
           break;
         case "open_vlm_bubble":
-          openSubpanelExpanded({ kind: "vlm", data: res });
+          openSubpanelExpanded({ kind: "vlm", data: res }, openedDirectly);
           break;
         case "file_process_panel":
-          openSubpanelExpanded({ kind: "file_process", data: res });
+          openSubpanelExpanded({ kind: "file_process", data: res }, openedDirectly);
           break;
         case "launch_overlay":
           showToast(true, res.message);
@@ -422,7 +464,7 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
-          setAppVersion(boot.appVersion ?? "0.2.0");
+          setAppVersion(boot.appVersion ?? "0.2.1");
           setAhkDetected(Boolean(boot.ahkDetected));
           setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
           setIsElevated(Boolean(boot.isElevated));
@@ -448,6 +490,7 @@ export function App({ api: injectedApi }: AppProps) {
           setQuery("");
           setActiveTab("all");
           setSelectedIndex(0);
+          directResultModalRef.current = false;
           setSubpanel(null);
           window.setTimeout(() => {
             if (inputRef.current) {
@@ -471,7 +514,7 @@ export function App({ api: injectedApi }: AppProps) {
           showToast(t.ok, t.message);
         }),
         api.onMultimodalResult((res) => {
-          applyExecutionResult(null, res);
+          applyExecutionResult(null, res, undefined, true);
         }),
         api.onPanelPinned((pinned) => {
           setPanelPinned(pinned);
@@ -549,11 +592,39 @@ export function App({ api: injectedApi }: AppProps) {
   );
 
   const executeSelected = useCallback(() => {
+    // Support `ask <你的疑问>` prefix in full search bar: combines user's question with selected text!
+    const trimmed = query.trim();
+    if (/^(ask|问)(\s+.*)?$/i.test(trimmed)) {
+      const arg = trimmed.replace(/^(ask|问)\s*/i, "").trim();
+      const quoted = (context.text ?? context.url ?? "").trim();
+      if (!arg) {
+        openSubpanelExpanded({
+          kind: "ask_compose",
+          initialTargetActionId: "google-ai-search",
+          quotedText: quoted,
+        });
+        return;
+      }
+      const combined = quoted ? `${arg}\n\n「${quoted}」` : arg;
+      runActionById("google-ai-search", combined);
+      return;
+    }
+
     const target = funnel.flatItems[selectedIndex];
     if (!target) return;
     const overrideText = funnel.prefixDispatch?.argument || undefined;
     void runAction(target, { overrideText });
-  }, [funnel.flatItems, funnel.prefixDispatch, runAction, selectedIndex]);
+  }, [
+    context.text,
+    context.url,
+    funnel.flatItems,
+    funnel.prefixDispatch,
+    openSubpanelExpanded,
+    query,
+    runAction,
+    runActionById,
+    selectedIndex,
+  ]);
 
   const handleCopyText = useCallback(
     async (text: string, label?: string) => {
@@ -632,23 +703,33 @@ export function App({ api: injectedApi }: AppProps) {
     }
   }, [api, showToast]);
 
-  // Global keyboard handling inside Super Panel
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
+  // Window-level Escape & Ctrl+P handler: ALWAYS works even when focus is on document.body
+  // (e.g. when a radial action directly opened LongTextModal / AskComposePanel / OCR / VLM)!
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
         e.preventDefault();
         void handleTogglePin();
         return;
       }
-
       if (e.key === "Escape") {
         e.preventDefault();
         if (subpanel) {
-          setSubpanel(null);
-          inputRef.current?.focus();
+          dismissSubpanelOrClose();
           return;
         }
         void api.hidePanelAndRestoreFocus();
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [api, dismissSubpanelOrClose, handleTogglePin, subpanel]);
+
+  // Local keyboard handling inside Super Panel
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key === "Escape" || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p")) {
+        // Handled globally on window so it never double-fires or drops on un-focused modals
         return;
       }
 
@@ -835,8 +916,27 @@ export function App({ api: injectedApi }: AppProps) {
         <span className="compact-ctx-chip" title="滚轮切换 · 原地左键/Space/1-6 秒发 · 打字展开全量">
           {compactContextLabel}
         </span>
-        <span className="compact-hint-text">滚轮切项 · Space/1-6</span>
+        <span className="compact-hint-text">
+          {context.kind === "text" || context.kind === "url" ? "滚轮 / Space" : "滚轮切项 · Space/1-6"}
+        </span>
         <div className="compact-util-btns">
+          {(context.kind === "text" || context.kind === "url") && (
+            <button
+              type="button"
+              className="compact-util-btn is-ask-btn"
+              data-testid="compact-ask-btn"
+              onClick={() =>
+                openSubpanelExpanded({
+                  kind: "ask_compose",
+                  initialTargetActionId: "google-ai-search",
+                  quotedText: (context.text ?? context.url ?? "").trim(),
+                })
+              }
+              title="围绕选中文字添加你的疑问并直发 Google AI (udm=50)"
+            >
+              💬 提问
+            </button>
+          )}
           <button
             type="button"
             className="compact-util-btn"
@@ -995,30 +1095,58 @@ export function App({ api: injectedApi }: AppProps) {
       )}
 
       <div className="panel-body" ref={listRef}>
-        {subpanel?.kind === "longtext" ? (
+        {subpanel?.kind === "ask_compose" ? (
+          <AskComposePanel
+            quotedText={subpanel.quotedText}
+            initialTargetActionId={subpanel.initialTargetActionId}
+            actions={actionsConfig.actions}
+            urlMaxEncodedChars={actionsConfig.settings.urlMaxEncodedChars ?? 1800}
+            urlOverflowPolicy={actionsConfig.settings.urlOverflowPolicy ?? "ask"}
+            onSubmit={(targetActionId, combinedText) => {
+              const target = actionsConfig.actions.find((a) => a.id === targetActionId);
+              directResultModalRef.current = false;
+              setSubpanel(null);
+              if (target) {
+                void runAction(target, { overrideText: combinedText });
+              }
+            }}
+            onCancel={dismissSubpanelOrClose}
+          />
+        ) : subpanel?.kind === "longtext" ? (
           <LongTextModal
             actionName={subpanel.actionName}
             outcome={subpanel.outcome}
-            onConfirmTruncate={() => {
+            onConfirmTruncate={(remember) => {
               const target = actionsConfig.actions.find((a) => a.id === subpanel.actionId);
               const overrideText = subpanel.overrideText;
+              directResultModalRef.current = false;
               setSubpanel(null);
+              if (remember) {
+                void api
+                  .updateTriggerSettings({ urlOverflowPolicy: "truncate" })
+                  .then((updated) => setActionsConfig(updated))
+                  .catch(() => {});
+              }
               if (target) {
                 void runAction(target, { overrideText, forceTruncateUrl: true });
               }
             }}
-            onCopyAndOpenBase={() => {
+            onCopyAndOpenBase={(remember) => {
               const target = actionsConfig.actions.find((a) => a.id === subpanel.actionId);
               const overrideText = subpanel.overrideText;
+              directResultModalRef.current = false;
               setSubpanel(null);
+              if (remember) {
+                void api
+                  .updateTriggerSettings({ urlOverflowPolicy: "copy_and_open_base" })
+                  .then((updated) => setActionsConfig(updated))
+                  .catch(() => {});
+              }
               if (target) {
                 void runAction(target, { overrideText, copyAndOpenBaseUrl: true });
               }
             }}
-            onCancel={() => {
-              setSubpanel(null);
-              inputRef.current?.focus();
-            }}
+            onCancel={dismissSubpanelOrClose}
           />
         ) : subpanel?.kind === "buerguo" ? (
           <BuErGuoPanel

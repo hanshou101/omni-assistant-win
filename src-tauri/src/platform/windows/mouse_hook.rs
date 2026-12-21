@@ -677,6 +677,11 @@ unsafe extern "system" fn raw_input_wnd_proc(
                     };
                     if has_rdown {
                         state.sync_config();
+                        state
+                            .machine
+                            .set_dpi_scale_pct(foreground::get_dpi_scale_pct_at(
+                                cursor.x, cursor.y,
+                            ));
                     }
                     let now_ms = state.now_ms();
                     let in_own_ui = state.own_ui.point_in_own_ui(cursor.x, cursor.y);
@@ -857,6 +862,9 @@ unsafe extern "system" fn low_level_mouse_proc(
 
         if matches!(msg_id, WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) && !injected {
             state.sync_config();
+            state
+                .machine
+                .set_dpi_scale_pct(foreground::get_dpi_scale_pct_at(x, y));
             if state.ctrl_machine.is_enabled() {
                 let now_ms = state.now_ms();
                 let _ = state
