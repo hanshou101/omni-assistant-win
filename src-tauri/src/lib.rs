@@ -209,6 +209,8 @@ struct UpdateTriggerSettingsRequest {
     #[serde(default)]
     long_right_click_enabled: Option<bool>,
     #[serde(default)]
+    long_right_click_ms: Option<u64>,
+    #[serde(default)]
     middle_click_enabled: Option<bool>,
     #[serde(default)]
     double_tap_ctrl_enabled: Option<bool>,
@@ -616,6 +618,10 @@ fn spawn_pin_window(
 fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
     let state = app.state::<Arc<AppState>>();
 
+    if cmd.quit_running {
+        app.exit(0);
+        return;
+    }
     if cmd.install_context_menu {
         if let Ok(exe) = std::env::current_exe() {
             let _ = platform::install_hkcu_context_menu(&exe.to_string_lossy());
@@ -821,6 +827,9 @@ fn update_trigger_settings(
     mutate_and_persist_action_settings(&app, &state, |cfg| {
         if let Some(v) = request.long_right_click_enabled {
             cfg.settings.long_right_click_enabled = v;
+        }
+        if let Some(ms) = request.long_right_click_ms {
+            cfg.settings.long_right_click_ms = ms.clamp(120, 1500);
         }
         if let Some(v) = request.middle_click_enabled {
             cfg.settings.middle_click_enabled = v;
@@ -2277,6 +2286,28 @@ pub fn run() {
         .try_init();
 
     let home_dir = resolve_home_dir();
+
+    // Handle pre-single-instance flags (`--wait-pid` during self/plugin update, `--quit` across UIPI)
+    let pre_cli = CliCommand::parse_args(std::env::args().skip(1));
+    if pre_cli.quit_running {
+        let _ = fs::create_dir_all(&home_dir);
+        let _ = fs::write(
+            home_dir.join("quit.signal"),
+            format!("quit:{}\n", chrono::Utc::now().timestamp_millis()),
+        );
+        return;
+    }
+    if let Some(old_pid) = pre_cli.wait_pid {
+        if old_pid != std::process::id() {
+            for _ in 0..100 {
+                if !platform::is_process_alive(old_pid) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
     let actions_path = actions_yaml_path(&home_dir);
     let settings_path = settings_json_path(&home_dir);
 
@@ -2558,6 +2589,16 @@ pub fn run() {
             }
 
             let cli_cmd = CliCommand::parse_args(std::env::args().skip(1));
+            if let Ok(cur_exe) = std::env::current_exe() {
+                if let Some(parent) = cur_exe.parent() {
+                    // Always keep portable `version.txt` synced with running binary version so
+                    // sibling plugins (e.g. Obsidian) can display exact installed version.
+                    let _ = fs::write(parent.join("version.txt"), format!("{CURRENT_VERSION}\n"));
+                }
+                if !platform::start_menu_shortcut_exists() {
+                    let _ = platform::create_start_menu_shortcut(&cur_exe.to_string_lossy());
+                }
+            }
             if let Some(ref old_exe) = cli_cmd.cleanup_old_exe {
                 spawn_cleanup_old_exe(PathBuf::from(old_exe));
             } else if let Ok(cur_exe) = std::env::current_exe() {
@@ -2573,6 +2614,24 @@ pub fn run() {
             if cli_cmd.has_invocation() {
                 handle_cli_invocation(app.handle(), cli_cmd);
             }
+
+            // Cross-IL graceful exit channel (`%LOCALAPPDATA%\OmniAssistant\quit.signal`):
+            // lets non-elevated Obsidian cleanly stop even an elevated OmniAssistant before
+            // swapping the binary during one-click updates, with zero UAC prompts.
+            let quit_signal_path = app_state_for_setup.home_dir.join("quit.signal");
+            let _ = fs::remove_file(&quit_signal_path);
+            let app_for_quit = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if quit_signal_path.exists() {
+                        let _ = fs::remove_file(&quit_signal_path);
+                        tracing::info!("received graceful quit.signal; exiting cleanly");
+                        app_for_quit.exit(0);
+                        return;
+                    }
+                }
+            });
 
             // Background auto-update check (startup + every 6 hours) & optional auto-install
             let app_for_upd = app.handle().clone();

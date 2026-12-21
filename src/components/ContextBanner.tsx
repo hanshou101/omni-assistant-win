@@ -167,8 +167,8 @@ export function ContextBanner({
 
       {showElevatedAhkHint && (
         <div className="ahk-conflict-notice" role="status" data-testid="elevated-ahk-notice">
-          <span>
-            已启用 Raw Input 免改 AHK 脚本共存（Chrome/桌面等普通窗口已直接生效）；检测到 AHK 以管理员运行，若需在管理员窗口同样零盲区生效可同级提权。
+          <span className="ahk-notice-text" title="已通过 Raw Input 免改脚本与 AHK 共存（Chrome/桌面/Obsidian 等普通窗口已生效）；检测到 AHK 以管理员运行，若需在管理员窗口也零盲区生效可同级提权。">
+            AHK 共存已就绪；AHK 为管理员进程，如需在管理员窗口生效可提权
           </span>
           <div className="ahk-notice-actions">
             {onRelaunchAsAdmin && (
@@ -178,14 +178,15 @@ export function ContextBanner({
                 data-testid="relaunch-admin-banner-btn"
                 onClick={onRelaunchAsAdmin}
               >
-                以管理员重启
+                管理员重启
               </button>
             )}
             {onDismissElevatedAhkHint && (
               <button
                 type="button"
                 className="ahk-dismiss-btn"
-                aria-label="忽略提示"
+                aria-label="不再提示"
+                title="不再显示此提示"
                 onClick={onDismissElevatedAhkHint}
               >
                 ✕

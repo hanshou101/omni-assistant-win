@@ -230,6 +230,18 @@ pub fn is_autohotkey_running() -> bool {
     }
 }
 
+pub fn is_process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        windows::foreground::is_process_alive(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 pub fn is_current_process_elevated() -> bool {
     #[cfg(windows)]
     {
@@ -273,6 +285,17 @@ pub fn create_start_menu_shortcut(exe_path: &str) -> Result<String, String> {
     {
         let _ = exe_path;
         Err("开始菜单快捷方式仅在 Windows 平台可用".to_string())
+    }
+}
+
+pub fn start_menu_shortcut_exists() -> bool {
+    #[cfg(windows)]
+    {
+        windows::registry::start_menu_shortcut_exists()
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 

@@ -125,6 +125,25 @@ pub fn check_hkcu_context_menu_status() -> ContextMenuStatus {
 const AUTOSTART_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE_NAME: &str = "OmniAssistant";
 
+pub fn start_menu_shortcut_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(
+        PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join("万能助手")
+            .join("万能助手 OmniAssistant.lnk"),
+    )
+}
+
+pub fn start_menu_shortcut_exists() -> bool {
+    start_menu_shortcut_path()
+        .map(|p| p.exists())
+        .unwrap_or(false)
+}
+
 /// Create (or refresh) the Start Menu shortcut under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\万能助手\`
 /// so Windows Start Menu Search indexes both `万能助手` and `OmniAssistant` without admin privileges
 /// and even if the user deletes the Desktop shortcut.

@@ -312,7 +312,7 @@ actions:
     icon: "pin"
     layer: L1
     pinToSuperPanel: true
-    contexts: ["empty", "window", "text", "url", "files", "image"]
+    contexts: ["empty", "window"]
     kind: win_system
     systemAction: "toggle_topmost"
 
@@ -597,7 +597,8 @@ pub fn match_prefix_command<'a>(config: &'a ActionsConfig, input: &str) -> Optio
 }
 
 /// Rank actions for a given context kind into the 3-tier funnel order:
-/// 1) Pinned + matching context
+/// 1) Pinned + matching context (specialized actions rank ahead of broad catch-all actions for
+///    specific contexts like `image`/`files`/`text`/`url`/`color`, even on legacy actions.yaml)
 /// 2) Matching context (non-Wave2-slot before Wave2-slot)
 /// 3) Optional query substring/prefix filter across all actions when user types
 pub fn filter_and_rank_actions<'a>(
@@ -612,7 +613,8 @@ pub fn filter_and_rank_actions<'a>(
         }
     }
 
-    let mut matched: Vec<(&ActionItem, u8, usize)> = config
+    let is_specific_ctx = !matches!(kind, ContextKind::Empty | ContextKind::Window);
+    let mut matched: Vec<(&ActionItem, u8, u8, usize)> = config
         .actions
         .iter()
         .enumerate()
@@ -632,7 +634,16 @@ pub fn filter_and_rank_actions<'a>(
                 } else {
                     2
                 };
-                Some((action, tier, idx))
+                let specificity = if is_specific_ctx {
+                    if action.contexts.is_empty() || action.contexts.len() >= 5 {
+                        1
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                Some((action, tier, specificity, idx))
             } else {
                 let prefix_hit = effective_prefixes(action)
                     .into_iter()
@@ -656,13 +667,13 @@ pub fn filter_and_rank_actions<'a>(
                 } else {
                     3
                 };
-                Some((action, tier, idx))
+                Some((action, tier, 0, idx))
             }
         })
         .collect();
 
-    matched.sort_by_key(|(_, tier, idx)| (*tier, *idx));
-    matched.into_iter().map(|(a, _, _)| a).collect()
+    matched.sort_by_key(|(_, tier, specificity, idx)| (*tier, *specificity, *idx));
+    matched.into_iter().map(|(a, _, _, _)| a).collect()
 }
 
 #[cfg(test)]
@@ -784,6 +795,38 @@ actions:
         let first_unpinned = ranked.iter().position(|a| !a.pin_to_super_panel).unwrap();
         let last_pinned = ranked.iter().rposition(|a| a.pin_to_super_panel).unwrap();
         assert!(last_pinned < first_unpinned);
+    }
+
+    #[test]
+    fn image_context_ranks_ocr_and_vlm_ahead_of_legacy_broad_topmost() {
+        let legacy_yaml = r#"
+version: 1
+actions:
+  - id: win-toggle-topmost
+    name: "置顶 / 取消置顶当前窗口"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["empty", "window", "text", "url", "files", "image"]
+    kind: win_system
+    systemAction: "toggle_topmost"
+  - id: ocr-local-slot
+    name: "离线 OCR 提取文字"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["image", "files", "empty", "window"]
+    kind: ocr_local
+  - id: vlm-ask-slot
+    name: "AI 看图问答"
+    layer: L1
+    pinToSuperPanel: true
+    contexts: ["image", "files", "text"]
+    kind: vlm_ask
+"#;
+        let cfg = parse_and_validate_yaml(legacy_yaml).unwrap();
+        let ranked = filter_and_rank_actions(&cfg, ContextKind::Image, "");
+        assert_eq!(ranked[0].id, "ocr-local-slot");
+        assert_eq!(ranked[1].id, "vlm-ask-slot");
+        assert_eq!(ranked[2].id, "win-toggle-topmost");
     }
 
     #[test]

@@ -10,6 +10,11 @@ pub struct CliCommand {
     /// Optional path to a previous executable renamed to `.old` during self-update; deleted cleanly
     /// shortly after startup so zero stale update binaries linger.
     pub cleanup_old_exe: Option<String>,
+    /// Optional PID of a previous instance that is shutting down during self-update / plugin-driven
+    /// upgrade; waited on BEFORE acquiring the single-instance lock so the new process never exits early.
+    pub wait_pid: Option<u32>,
+    /// Gracefully request the currently running instance to exit (also honors cross-IL `quit.signal`).
+    pub quit_running: bool,
     pub install_context_menu: bool,
     pub uninstall_context_menu: bool,
 }
@@ -59,6 +64,20 @@ impl CliCommand {
                         continue;
                     }
                 }
+                "--wait-pid" => {
+                    if let Some(val) = items.get(i + 1) {
+                        if let Ok(pid) = val.trim().parse::<u32>() {
+                            if pid > 0 {
+                                cmd.wait_pid = Some(pid);
+                            }
+                        }
+                        i += 2;
+                        continue;
+                    }
+                }
+                "--quit" => {
+                    cmd.quit_running = true;
+                }
                 "--install-context-menu" => {
                     cmd.install_context_menu = true;
                 }
@@ -80,6 +99,7 @@ impl CliCommand {
             || self.action_id.is_some()
             || self.open_panel
             || self.trigger_panel
+            || self.quit_running
             || self.install_context_menu
             || self.uninstall_context_menu
     }
@@ -108,5 +128,22 @@ mod tests {
         let trig = CliCommand::parse_args(["--trigger-panel"]);
         assert!(trig.trigger_panel);
         assert!(trig.has_invocation());
+
+        let upd = CliCommand::parse_args([
+            "--wait-pid",
+            "4242",
+            "--cleanup-old",
+            r"C:\Users\demo\omni-assistant.exe.old",
+        ]);
+        assert_eq!(upd.wait_pid, Some(4242));
+        assert_eq!(
+            upd.cleanup_old_exe.as_deref(),
+            Some(r"C:\Users\demo\omni-assistant.exe.old")
+        );
+        assert!(!upd.has_invocation());
+
+        let quit = CliCommand::parse_args(["--quit"]);
+        assert!(quit.quit_running);
+        assert!(quit.has_invocation());
     }
 }

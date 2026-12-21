@@ -488,9 +488,17 @@ where
 
     if mode == "portable" {
         let old_backup = replace_executable_atomically(&current_exe, &download_path)?;
+        if let Some(parent) = current_exe.parent() {
+            let _ = fs::write(
+                parent.join("version.txt"),
+                format!("{}\n", info.latest_version),
+            );
+        }
         let _ = crate::platform::create_start_menu_shortcut(&current_exe.to_string_lossy());
         let _ = fs::remove_file(&download_path);
         Command::new(&current_exe)
+            .arg("--wait-pid")
+            .arg(std::process::id().to_string())
             .arg("--cleanup-old")
             .arg(&old_backup)
             .spawn()

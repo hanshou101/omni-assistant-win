@@ -179,11 +179,20 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
-  padding: 5px 8px;
+  font-size: 11px;
+  padding: 4px 8px;
   border-radius: 6px;
   background: var(--info-bg);
   color: var(--info-fg);
+  min-width: 0;
+}
+
+.ahk-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ahk-notice-actions {
@@ -202,6 +211,7 @@ body,
   padding: 2px 7px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .ahk-dismiss-btn {
@@ -234,6 +244,15 @@ body,
 .pill-kind {
   color: var(--text);
   font-weight: 500;
+  white-space: nowrap;
+}
+
+.pill-app {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
 }
 
 .pill-color {
@@ -642,23 +661,44 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 5px 10px;
+  min-height: 32px;
   background: var(--surface);
   border-top: 1px solid var(--border);
   font-size: 11px;
+  overflow: hidden;
 }
 
 .bridge-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   border: none;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   padding: 2px 4px;
   border-radius: 5px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.bridge-pill:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.bridge-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .status-dot {
@@ -666,6 +706,7 @@ body,
   height: 7px;
   border-radius: 50%;
   background: #94a3b8;
+  flex-shrink: 0;
 }
 
 .bridge-pill.is-online .status-dot {
@@ -675,7 +716,9 @@ body,
 .status-tools {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .status-btn {
@@ -686,12 +729,14 @@ body,
   padding: 2px 7px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.4;
 }
 
-.kbd-hints {
-  color: var(--text-muted);
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 10.5px;
+.status-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 /* ---------- Wave 2 Multimodal Panels & Overlays ---------- */
@@ -1541,6 +1586,9 @@ body.is-transparent-window #root {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
@@ -1548,6 +1596,30 @@ body.is-transparent-window #root {
   color: var(--text);
   font-size: 11.5px;
   cursor: pointer;
+}
+
+.vault-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.vault-chip-meta {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.setup-inline-ms {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding-left: 20px;
 }
 
 .vault-chip.is-selected {

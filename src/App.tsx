@@ -170,7 +170,7 @@ const PREVIEW_ACTIONS_CONFIG: ActionsConfig = {
       icon: "pin",
       layer: "L1",
       pinToSuperPanel: true,
-      contexts: ["empty", "window", "text", "url", "files", "image"],
+      contexts: ["empty", "window"],
       kind: "win_system",
       systemAction: "toggle_topmost",
     },
@@ -270,7 +270,7 @@ export function App({ api: injectedApi }: AppProps) {
 
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
-  const [appVersion, setAppVersion] = useState("0.1.3");
+  const [appVersion, setAppVersion] = useState("0.1.4");
   const [panelPinned, setPanelPinned] = useState(false);
   const [ahkDetected, setAhkDetected] = useState(false);
   const [ahkElevatedAboveSelf, setAhkElevatedAboveSelf] = useState(false);
@@ -279,7 +279,13 @@ export function App({ api: injectedApi }: AppProps) {
   const [autostartEnabled, setAutostartEnabled] = useState(false);
   const [latestUpdate, setLatestUpdate] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
-  const [ahkTipDismissed, setAhkTipDismissed] = useState(false);
+  const [ahkTipDismissed, setAhkTipDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("omni.dismissElevatedAhkBanner.v1") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const showToast = useCallback((ok: boolean, message: string) => {
     setToast({ ok, message });
@@ -377,7 +383,7 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
-          setAppVersion(boot.appVersion ?? "0.1.3");
+          setAppVersion(boot.appVersion ?? "0.1.4");
           setAhkDetected(Boolean(boot.ahkDetected));
           setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
           setIsElevated(Boolean(boot.isElevated));
@@ -687,7 +693,14 @@ export function App({ api: injectedApi }: AppProps) {
         onTogglePin={() => void handleTogglePin()}
         onClose={() => void api.hidePanelAndRestoreFocus()}
         onRelaunchAsAdmin={() => void handleRelaunchAsAdmin()}
-        onDismissElevatedAhkHint={() => setAhkTipDismissed(true)}
+        onDismissElevatedAhkHint={() => {
+          setAhkTipDismissed(true);
+          try {
+            window.localStorage.setItem("omni.dismissElevatedAhkBanner.v1", "1");
+          } catch {
+            // ignore storage errors
+          }
+        }}
         onApplyUpdate={() => void handleApplyUpdateQuick()}
       />
 

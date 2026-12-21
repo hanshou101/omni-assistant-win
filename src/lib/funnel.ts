@@ -155,8 +155,26 @@ export function buildActionFunnel(
       ? tabFiltered
       : tabFiltered.filter((a) => actionMatchesContext(a, contextKind));
 
-  const pinned = candidates.filter((a) => a.pinToSuperPanel && !a.extensionSlot);
-  const recommended = candidates.filter((a) => !a.pinToSuperPanel && !a.extensionSlot);
+  // For specific contexts (image/files/text/url/color), prioritize specialized actions
+  // (<= 4 declared contexts) ahead of broad catch-all actions (e.g. legacy 6-context window pin)
+  // while preserving YAML order within each specificity tier.
+  const isSpecificCtx = contextKind !== "empty" && contextKind !== "window";
+  const sortBySpecificity = (list: ActionItem[]): ActionItem[] => {
+    if (!isSpecificCtx) return list;
+    return list
+      .map((item, idx) => ({
+        item,
+        idx,
+        broad: item.contexts.length === 0 || item.contexts.length >= 5 ? 1 : 0,
+      }))
+      .sort((a, b) => a.broad - b.broad || a.idx - b.idx)
+      .map((x) => x.item);
+  };
+
+  const pinned = sortBySpecificity(candidates.filter((a) => a.pinToSuperPanel && !a.extensionSlot));
+  const recommended = sortBySpecificity(
+    candidates.filter((a) => !a.pinToSuperPanel && !a.extensionSlot),
+  );
   const slots = candidates.filter((a) => Boolean(a.extensionSlot));
 
   const groups: FunnelGroup[] = [];

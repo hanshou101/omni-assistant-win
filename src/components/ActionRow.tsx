@@ -157,7 +157,15 @@ export function ActionRow({
       <span className="action-body">
         <span className="action-title-line">
           <span className="action-name">{action.name}</span>
-          {action.prefix && <kbd className="prefix-pill">{action.prefix}</kbd>}
+          {action.kind === "obsidian_buerguo" ? (
+            <kbd className="prefix-pill">
+              {action.prefix && action.prefix.toLowerCase() !== "beg"
+                ? `beg / ${action.prefix}`
+                : "beg"}
+            </kbd>
+          ) : (
+            action.prefix && <kbd className="prefix-pill">{action.prefix}</kbd>
+          )}
           {prefixArg !== undefined && prefixArg.length > 0 && (
             <span className="prefix-arg-preview">→ “{prefixArg}”</span>
           )}
