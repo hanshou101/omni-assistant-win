@@ -70,6 +70,12 @@ pub enum ActionExecutionResult {
     QrResult {
         result: QrScanResult,
     },
+    OpenAskCompose {
+        #[serde(rename = "initialTargetActionId")]
+        initial_target_action_id: String,
+        #[serde(rename = "quotedText")]
+        quoted_text: String,
+    },
     OpenVlmBubble {
         #[serde(rename = "configStatus")]
         config_status: VlmConfigStatus,
@@ -278,6 +284,7 @@ pub async fn execute_action(
             effective_text,
             context.url.as_deref(),
             config.settings.url_max_encoded_chars,
+            config.settings.url_overflow_policy.as_str(),
             req.force_truncate_url,
             req.copy_and_open_base_url,
         ),
@@ -286,6 +293,7 @@ pub async fn execute_action(
             effective_text,
             context.url.as_deref(),
             config.settings.url_max_encoded_chars,
+            config.settings.url_overflow_policy.as_str(),
             req.force_truncate_url,
             req.copy_and_open_base_url,
         ),
@@ -515,6 +523,7 @@ fn execute_single_url(
     text: &str,
     url_opt: Option<&str>,
     max_encoded_chars: usize,
+    overflow_policy: &str,
     force_truncate: bool,
     copy_and_open_base: bool,
 ) -> ActionExecutionResult {
@@ -534,6 +543,11 @@ fn execute_single_url(
         action.long_text_fallback.as_deref(),
     );
 
+    let effective_truncate =
+        force_truncate || (!copy_and_open_base && overflow_policy.eq_ignore_ascii_case("truncate"));
+    let effective_copy_open = copy_and_open_base
+        || (!force_truncate && overflow_policy.eq_ignore_ascii_case("copy_and_open_base"));
+
     match outcome {
         UrlExpansionOutcome::Ready { url, .. } => match platform::open_external_url(&url) {
             Ok(()) => ActionExecutionResult::OpenedUrls {
@@ -549,13 +563,17 @@ fn execute_single_url(
         UrlExpansionOutcome::ExceedsLimit {
             ref truncated_url,
             ref base_url,
+            truncated_chars,
             ..
         } => {
-            if force_truncate {
+            if effective_truncate {
                 match platform::open_external_url(truncated_url) {
                     Ok(()) => ActionExecutionResult::OpenedUrls {
                         urls: vec![truncated_url.clone()],
-                        message: format!("已按确认截断打开 {}", action.name),
+                        message: format!(
+                            "文本超长已按偏好截断至前 {truncated_chars} 字打开 {}（可在设置修改）",
+                            action.name
+                        ),
                     },
                     Err(e) => ActionExecutionResult::Message {
                         ok: false,
@@ -563,12 +581,15 @@ fn execute_single_url(
                         copied_text: None,
                     },
                 }
-            } else if copy_and_open_base {
+            } else if effective_copy_open {
                 let _ = platform::write_clipboard_text(text);
                 match platform::open_external_url(base_url) {
                     Ok(()) => ActionExecutionResult::OpenedUrls {
                         urls: vec![base_url.clone()],
-                        message: format!("已将完整文本复制到剪贴板，并打开 {}", action.name),
+                        message: format!(
+                            "已按偏好复制全文并打开 {}，直接 Ctrl+V 粘贴（可在设置修改）",
+                            action.name
+                        ),
                     },
                     Err(e) => ActionExecutionResult::Message {
                         ok: false,
@@ -592,6 +613,7 @@ fn execute_multi_url(
     text: &str,
     url_opt: Option<&str>,
     max_encoded_chars: usize,
+    overflow_policy: &str,
     force_truncate: bool,
     copy_and_open_base: bool,
 ) -> ActionExecutionResult {
@@ -602,6 +624,11 @@ fn execute_multi_url(
             copied_text: None,
         };
     };
+
+    let effective_truncate =
+        force_truncate || (!copy_and_open_base && overflow_policy.eq_ignore_ascii_case("truncate"));
+    let effective_copy_open = copy_and_open_base
+        || (!force_truncate && overflow_policy.eq_ignore_ascii_case("copy_and_open_base"));
 
     let mut urls_to_open = Vec::with_capacity(templates.len());
     for tpl in templates {
@@ -619,9 +646,9 @@ fn execute_multi_url(
                 ref base_url,
                 ..
             } => {
-                if force_truncate {
+                if effective_truncate {
                     urls_to_open.push(truncated_url.clone());
-                } else if copy_and_open_base {
+                } else if effective_copy_open {
                     let _ = platform::write_clipboard_text(text);
                     urls_to_open.push(base_url.clone());
                 } else {

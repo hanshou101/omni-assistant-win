@@ -64,6 +64,9 @@ pub struct ActionSettings {
     pub clipboard_auto_paste_window_sec: u64,
     #[serde(default = "default_url_max_encoded_chars")]
     pub url_max_encoded_chars: usize,
+    /// `"ask"` (default: ask once with a checked "remember" box) | `"copy_and_open_base"` | `"truncate"`.
+    #[serde(default = "default_url_overflow_policy")]
+    pub url_overflow_policy: String,
 }
 
 fn default_long_right_click_ms() -> u64 {
@@ -88,7 +91,7 @@ fn default_radial_deadzone_px() -> i32 {
     26
 }
 fn default_radial_hover_trigger_px() -> i32 {
-    58
+    128
 }
 fn default_radial_context_mode() -> String {
     "hybrid_anchored".to_string()
@@ -110,6 +113,9 @@ fn default_clipboard_window_sec() -> u64 {
 }
 fn default_url_max_encoded_chars() -> usize {
     1800
+}
+fn default_url_overflow_policy() -> String {
+    "ask".to_string()
 }
 
 impl Default for ActionSettings {
@@ -133,6 +139,7 @@ impl Default for ActionSettings {
             clipboard_hotkey: default_clipboard_hotkey(),
             clipboard_auto_paste_window_sec: default_clipboard_window_sec(),
             url_max_encoded_chars: default_url_max_encoded_chars(),
+            url_overflow_policy: default_url_overflow_policy(),
         }
     }
 }
@@ -216,10 +223,10 @@ settings:
   longRightClickEnabled: true
   longRightClickMs: 260
   longRightClickMoveTolerancePx: 8
-  # "radial_hover_exit" (v0.2.0 默认：弹出8方向轮盘，松开右键后轻滑触边即发，零AHK滚页) | "panel" (老方式直接弹面板)
+  # "radial_hover_exit" (v0.2.1 默认：长按弹8方向轮盘，拖出大边界自动触发，松手按所在扇区触发、中心松手取消) | "panel" (老方式直接弹面板)
   longRightClickMode: "radial_hover_exit"
   middleClickEnabled: true
-  # "radial_or_panel" (v0.2.0 默认：按住甩动>=26px秒发8方向轮盘，原地短点开面板) | "panel_only" | "radial_only"
+  # "radial_or_panel" (v0.2.1 默认：按住甩动>=26px秒发8方向轮盘，原地短点开面板；轮盘已开时回中心松手纯取消) | "panel_only" | "radial_only"
   middleButtonMode: "radial_or_panel"
   # 默认关闭：Win10 微信输入法默认使用 Ctrl 切换中英文，避免误触发（如使用其他输入法可按需开启）
   doubleTapCtrlEnabled: false
@@ -228,13 +235,15 @@ settings:
   # "compact_cursor_anchor" (v0.2.0 默认：指针即首项0px位移+底部自动倒序+滚轮切项) | "classic_full" (v0.1.4 经典大面板)
   panelLayout: "compact_cursor_anchor"
   radialDeadzonePx: 26
-  radialHoverTriggerPx: 58
+  radialHoverTriggerPx: 128
   # "hybrid_anchored" (默认：↖固定展开全量面板，其余按上下文适配) | "fixed_global" | "full_context_profiles"
   radialContextMode: "hybrid_anchored"
   autoHideOnBlur: true
   clipboardHotkey: "Alt+Q"
   clipboardAutoPasteWindowSec: 3
   urlMaxEncodedChars: 1800
+  # "ask" (首次弹窗确认且默认勾选记住偏好) | "copy_and_open_base" (复制全文直开空白页) | "truncate" (自动截断直搜)
+  urlOverflowPolicy: "ask"
 actions:
   - id: google-ai-search
     name: "Google AI 搜索"
@@ -509,9 +518,22 @@ pub fn validate_config(config: &ActionsConfig) -> Result<(), ActionsError> {
             "longRightClickMoveTolerancePx must be between 0 and 200".into(),
         ));
     }
-    if config.settings.url_max_encoded_chars < 64 {
+    if config.settings.url_max_encoded_chars < 64 || config.settings.url_max_encoded_chars > 32000 {
         return Err(ActionsError::Validation(
-            "urlMaxEncodedChars must be >= 64".into(),
+            "urlMaxEncodedChars must be between 64 and 32000".into(),
+        ));
+    }
+    let overflow_policy = config
+        .settings
+        .url_overflow_policy
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        overflow_policy.as_str(),
+        "" | "ask" | "copy_and_open_base" | "truncate"
+    ) {
+        return Err(ActionsError::Validation(
+            "urlOverflowPolicy must be one of: ask, copy_and_open_base, truncate".into(),
         ));
     }
     let side_btn = config
@@ -567,10 +589,15 @@ pub fn validate_config(config: &ActionsConfig) -> Result<(), ActionsError> {
             "radialDeadzonePx must be between 12 and 80".into(),
         ));
     }
-    if config.settings.radial_hover_trigger_px < 32 || config.settings.radial_hover_trigger_px > 160
+    if config.settings.radial_hover_trigger_px < 32 || config.settings.radial_hover_trigger_px > 220
     {
         return Err(ActionsError::Validation(
-            "radialHoverTriggerPx must be between 32 and 160".into(),
+            "radialHoverTriggerPx must be between 32 and 220".into(),
+        ));
+    }
+    if config.settings.radial_hover_trigger_px <= config.settings.radial_deadzone_px {
+        return Err(ActionsError::Validation(
+            "radialHoverTriggerPx must be greater than radialDeadzonePx".into(),
         ));
     }
     let radial_ctx = config

@@ -405,8 +405,7 @@ export function SetupUpdatePanel({
         </div>
 
         <p className="setup-hint">
-          默认启用 <strong>方案 A（8 方向轮盘盲操）＋ 方案 B（指针即首项·0px 紧凑面板）</strong>，同时已于钩子与窗口双层拦截
-          AHK 长按右键后残留的注入滚轮（解决网页选字长按右键后误向下滚屏问题），无需修改任何 AHK 代码。
+          默认启用 <strong>方案 A（8 方向轮盘）＋ 方案 B（指针即首项·0px 紧凑面板）</strong>：长按右键拉出大边界自动触发，松手按所在扇区触发、停在中心即取消；中键短点开紧凑面板、按住甩出盲操、轮盘中心松手纯取消；已用三层无夺焦＋钩子滚轮拦截彻底消除 AHK 误滚屏。
         </p>
 
         <div className="setup-form-grid">
@@ -423,7 +422,7 @@ export function SetupUpdatePanel({
                   )
                 }
               >
-                <option value="radial_or_panel">按住甩轮盘 / 原地短按开面板（推荐）</option>
+                <option value="radial_or_panel">甩轮盘 / 短点面板（轮盘中心松手取消）</option>
                 <option value="panel_only">仅单击弹出面板（v0.1.4 老方式）</option>
                 <option value="radial_only">仅按住甩动 8 方向轮盘</option>
               </select>
@@ -441,7 +440,7 @@ export function SetupUpdatePanel({
                   )
                 }
               >
-                <option value="radial_hover_exit">8 方向轮盘 → 松开右键轻滑即发（推荐）</option>
+                <option value="radial_hover_exit">8 方向轮盘（出大边界自发 / 松手按区发）</option>
                 <option value="panel">直接弹出面板（v0.1.4 老方式）</option>
               </select>
             </label>
@@ -480,6 +479,44 @@ export function SetupUpdatePanel({
                 <option value="hybrid_anchored">混合锚定（↖全量固定，其余按上下文）</option>
                 <option value="fixed_global">全局固定 8 方位（纯肌肉记忆）</option>
                 <option value="full_context_profiles">按上下文 4 套独立盘面（文/图/文件/空）</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="setup-source-row">
+            <label className="setup-field setup-field-grow">
+              <span>URL 超长处理偏好（免重复弹窗，效率优先）</span>
+              <select
+                data-testid="select-url-overflow-policy"
+                value={s.urlOverflowPolicy ?? "ask"}
+                onChange={(e) =>
+                  void handleTriggerToggle(
+                    { urlOverflowPolicy: e.target.value },
+                    "已更新 URL 超长处理偏好",
+                  )
+                }
+              >
+                <option value="ask">首次询问（勾选记住后自动直发）</option>
+                <option value="copy_and_open_base">复制全文并直开空白页（零丢字，直接 Ctrl+V）</option>
+                <option value="truncate">自动截断至安全上限并直接搜索</option>
+              </select>
+            </label>
+
+            <label className="setup-field">
+              <span>URL 编码长度上限</span>
+              <select
+                data-testid="select-url-max-chars"
+                value={String(s.urlMaxEncodedChars ?? 1800)}
+                onChange={(e) =>
+                  void handleTriggerToggle(
+                    { urlMaxEncodedChars: Number(e.target.value) },
+                    `已更新 URL 安全长度上限为 ${e.target.value} 字节`,
+                  )
+                }
+              >
+                <option value="1800">1800 字节（~200 汉字，最稳）</option>
+                <option value="4000">4000 字节（~440 汉字，推荐）</option>
+                <option value="8000">8000 字节（~880 汉字）</option>
               </select>
             </label>
           </div>

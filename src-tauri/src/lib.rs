@@ -42,7 +42,7 @@ use crate::core::protocol::{
 use crate::core::qr::{decode_qr_from_rgba, QrScanResult};
 use crate::core::radial::{
     compute_radial_window_placement, resolve_radial_slots, RadialInteractionMode, RadialSlotItem,
-    OPEN_FULL_PANEL_ACTION_ID, RADIAL_WINDOW_LOGICAL_SIZE,
+    ASK_AI_COMPOSE_ACTION_ID, OPEN_FULL_PANEL_ACTION_ID, RADIAL_WINDOW_LOGICAL_SIZE,
 };
 use crate::core::registry_spec::ContextMenuStatus;
 use crate::core::settings::{
@@ -297,6 +297,10 @@ struct UpdateTriggerSettingsRequest {
     radial_hover_trigger_px: Option<i32>,
     #[serde(default)]
     radial_context_mode: Option<String>,
+    #[serde(default)]
+    url_overflow_policy: Option<String>,
+    #[serde(default)]
+    url_max_encoded_chars: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -654,6 +658,27 @@ fn execute_radial_sector_session(
         return;
     }
 
+    if slot.action_id == ASK_AI_COMPOSE_ACTION_ID {
+        let quoted_text = session
+            .context
+            .text
+            .clone()
+            .or_else(|| session.context.url.clone())
+            .unwrap_or_default();
+        if let Ok(mut hwnd_slot) = state.foreground_hwnd.lock() {
+            *hwnd_slot = session.foreground_hwnd;
+        }
+        show_super_panel_with_multimodal_result(
+            app,
+            Some(session.context),
+            &ActionExecutionResult::OpenAskCompose {
+                initial_target_action_id: "google-ai-search".to_string(),
+                quoted_text,
+            },
+        );
+        return;
+    }
+
     if let Ok(mut ctx) = state.current_context.write() {
         *ctx = session.context.clone();
     }
@@ -774,7 +799,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                 return;
             }
 
-            let (slots, deadzone_phys, hover_phys) = state
+            let (slots, deadzone_logical, hover_logical) = state
                 .actions
                 .read()
                 .map(|cfg| {
@@ -786,7 +811,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                 })
                 .unwrap_or_else(|_| {
                     let def = crate::core::actions::default_actions_config();
-                    (resolve_radial_slots(&def, captured.payload.kind), 26, 58)
+                    (resolve_radial_slots(&def, captured.payload.kind), 26, 128)
                 });
             let theme = state
                 .settings
@@ -804,8 +829,8 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                 mode,
                 slots: slots.clone(),
                 context_label,
-                deadzone_px: ((deadzone_phys as f64) / scale).round().clamp(14.0, 60.0) as i32,
-                hover_trigger_px: ((hover_phys as f64) / scale).round().clamp(30.0, 120.0) as i32,
+                deadzone_px: deadzone_logical.clamp(12, 80),
+                hover_trigger_px: hover_logical.clamp(32, 220),
                 window_size: placement.logical_size,
                 theme,
             };
@@ -978,6 +1003,7 @@ fn show_super_panel_with_multimodal_result(
         }
     }
 
+    let defer_focus_until_rup = platform::is_right_button_physically_down();
     let app_for_main = app.clone();
     let state_for_main = Arc::clone(&state);
     let result_clone = result.clone();
@@ -1006,8 +1032,30 @@ fn show_super_panel_with_multimodal_result(
                 },
             );
             let _ = window.show();
-            force_focus_window(&window);
             let _ = window.emit(EVENT_MULTIMODAL_RESULT, &result_clone);
+            if defer_focus_until_rup {
+                // Triggered while physical RButton is still held (e.g. outer-boundary auto-fire):
+                // avoid activating window mid-hold so AHK CoordMode(Window) never jumps!
+                let app_for_focus = app_for_main.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut waited_ms = 0u64;
+                    while platform::is_right_button_physically_down() && waited_ms < 5000 {
+                        tokio::time::sleep(Duration::from_millis(8)).await;
+                        waited_ms += 8;
+                    }
+                    tokio::time::sleep(Duration::from_millis(24)).await;
+                    let app_focus_main = app_for_focus.clone();
+                    let _ = app_for_focus.run_on_main_thread(move || {
+                        if let Some(w) = app_focus_main.get_webview_window(SUPER_PANEL_LABEL) {
+                            if w.is_visible().unwrap_or(false) {
+                                force_focus_window(&w);
+                            }
+                        }
+                    });
+                });
+            } else {
+                force_focus_window(&window);
+            }
         }
     });
 }
@@ -1494,10 +1542,16 @@ fn update_trigger_settings(
             cfg.settings.radial_deadzone_px = dz.clamp(12, 80);
         }
         if let Some(ht) = request.radial_hover_trigger_px {
-            cfg.settings.radial_hover_trigger_px = ht.clamp(32, 160);
+            cfg.settings.radial_hover_trigger_px = ht.clamp(32, 220);
         }
         if let Some(ref rc) = request.radial_context_mode {
             cfg.settings.radial_context_mode = rc.trim().to_ascii_lowercase();
+        }
+        if let Some(ref pol) = request.url_overflow_policy {
+            cfg.settings.url_overflow_policy = pol.trim().to_ascii_lowercase();
+        }
+        if let Some(limit) = request.url_max_encoded_chars {
+            cfg.settings.url_max_encoded_chars = limit.clamp(64, 32000);
         }
     })
 }

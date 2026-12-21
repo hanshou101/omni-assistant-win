@@ -3,7 +3,8 @@ use std::ffi::c_void;
 use windows::core::{w, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, ReleaseDC, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, MonitorFromPoint, ReleaseDC, HDC,
+    HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
@@ -325,6 +326,25 @@ pub fn relaunch_as_administrator(exe_path: &str) -> Result<(), String> {
         return Err("未能请求管理员权限启动（可能已取消 UAC 授权）".to_string());
     }
     Ok(())
+}
+
+/// Returns effective DPI scale percentage (e.g. 100, 125, 150, 200) for the monitor containing
+/// physical point `(x, y)` so radial wheel deadzone & outer boundary align pixel-for-pixel with
+/// the rendered logical SVG wheel on multi-DPI Windows displays.
+pub fn get_dpi_scale_pct_at(x: i32, y: i32) -> u32 {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        if hmon.0.is_null() {
+            return 100;
+        }
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x > 0 {
+            ((dpi_x * 100 + 48) / 96).clamp(100, 400)
+        } else {
+            100
+        }
+    }
 }
 
 pub fn enumerate_monitor_work_areas() -> Vec<MonitorWorkArea> {
