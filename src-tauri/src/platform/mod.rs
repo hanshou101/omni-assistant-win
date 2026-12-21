@@ -239,6 +239,17 @@ pub fn force_foreground_window(hwnd_raw: isize) {
     }
 }
 
+pub fn is_right_button_physically_down() -> bool {
+    #[cfg(windows)]
+    {
+        windows::foreground::is_right_button_physically_down()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub fn is_autohotkey_running() -> bool {
     #[cfg(windows)]
     {

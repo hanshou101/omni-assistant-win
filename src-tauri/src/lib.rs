@@ -557,6 +557,8 @@ fn show_super_panel_with_context_mode(
         }
     }
 
+    let defer_focus_until_rup = context.trigger == TriggerSource::LongRightClick
+        && platform::is_right_button_physically_down();
     let app_for_main = app.clone();
     let state_for_main = Arc::clone(&state);
     let _ = app.run_on_main_thread(move || {
@@ -575,8 +577,33 @@ fn show_super_panel_with_context_mode(
             let _ = window.emit(EVENT_PANEL_PINNED, false);
             let _ = window.emit(EVENT_PANEL_LAYOUT, &layout_payload);
             let _ = window.emit(EVENT_CONTEXT_UPDATED, &context);
+            // `super-panel` uses `focus: false` (`SW_SHOWNOACTIVATE`) so showing while RButton is
+            // still physically held NEVER switches the foreground window (preventing AHK scripts
+            // with default `CoordMode, Mouse, Window` from computing a coordinate jump and firing
+            // `{wheeldown 15}` into the browser!). Focus is claimed cleanly right after RButton up.
             let _ = window.show();
-            force_focus_window(&window);
+            if defer_focus_until_rup {
+                let app_for_focus = app_for_main.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut waited_ms = 0u64;
+                    while platform::is_right_button_physically_down() && waited_ms < 5000 {
+                        tokio::time::sleep(Duration::from_millis(8)).await;
+                        waited_ms += 8;
+                    }
+                    // Give AHK's polling loop (~4ms) margin to observe `pan = 0` before activating.
+                    tokio::time::sleep(Duration::from_millis(24)).await;
+                    let app_focus_main = app_for_focus.clone();
+                    let _ = app_for_focus.run_on_main_thread(move || {
+                        if let Some(w) = app_focus_main.get_webview_window(SUPER_PANEL_LABEL) {
+                            if w.is_visible().unwrap_or(false) {
+                                force_focus_window(&w);
+                            }
+                        }
+                    });
+                });
+            } else {
+                force_focus_window(&window);
+            }
         }
     });
 }
@@ -798,19 +825,18 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
             let app_for_main = app.clone();
             let _ = app.run_on_main_thread(move || {
                 if let Some(win) = app_for_main.get_webview_window(RADIAL_MENU_LABEL) {
+                    let _ = win.set_focusable(false);
                     let _ = win.set_size(PhysicalSize::new(
                         placement.size as u32,
                         placement.size as u32,
                     ));
                     let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
                     let _ = win.emit(EVENT_RADIAL_OPEN, &open_payload);
+                    // Shown with `focus: false` (`SW_SHOWNOACTIVATE`) + `WS_EX_NOACTIVATE`:
+                    // NEVER steals foreground focus from Chrome while RButton is held, so AHK
+                    // scripts using default `CoordMode, Mouse, Window` see zero coordinate jump
+                    // and never fire spurious `{wheeldown}` page jumps!
                     let _ = win.show();
-                    // In HoverExitWaitingRelease (long-right-click), bringing our centered wheel
-                    // to foreground ensures WindowFromPoint + foreground focus both belong to
-                    // OmniAssistant rather than Chrome, blocking stray AHK wheel scrolls!
-                    if mode == RadialInteractionMode::HoverExitWaitingRelease {
-                        force_focus_window(&win);
-                    }
                 }
             });
         }
