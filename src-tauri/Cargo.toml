@@ -1,6 +1,6 @@
 [package]
 name = "omni_assistant_win"
-version = "0.1.4"
+version = "0.2.0"
 description = "OmniAssistant Windows native desktop super panel and multimodal engine"
 authors = ["OmniAssistant Contributors"]
 license = "AGPL-3.0-or-later"

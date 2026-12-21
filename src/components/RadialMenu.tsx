@@ -1,0 +1,258 @@
+import { useEffect, useMemo, useState } from "react";
+import { createTauriBridgeApi, type OmniBridgeApi } from "../lib/tauriBridge";
+import type {
+  RadialInteractionMode,
+  RadialMovePayload,
+  RadialOpenPayload,
+  RadialSlotItem,
+} from "../types/protocol";
+
+const ANGLES_DEG = [-90, -45, 0, 45, 90, 135, 180, -135];
+
+const PREVIEW_SLOTS: RadialSlotItem[] = [
+  { index: 0, dir: "↑", actionId: "google-ai-search", label: "Google AI", subtitle: "udm=50", icon: "sparkles", isOpenPanel: false },
+  { index: 1, dir: "↗", actionId: "dual-ai-compare", label: "双引擎", subtitle: "AI + Px", icon: "columns", isOpenPanel: false },
+  { index: 2, dir: "→", actionId: "obsidian-buerguo", label: "不贰过", subtitle: "beg 避坑", icon: "book", isOpenPanel: false },
+  { index: 3, dir: "↘", actionId: "obsidian-inbox", label: "收件箱", subtitle: "2A-META", icon: "inbox", isOpenPanel: false },
+  { index: 4, dir: "↓", actionId: "vlm-ask-slot", label: "AI 看图", subtitle: "VLM 解释", icon: "eye", isOpenPanel: false },
+  { index: 5, dir: "↙", actionId: "google-web-udm14", label: "纯网页", subtitle: "udm=14", icon: "globe", isOpenPanel: false },
+  { index: 6, dir: "←", actionId: "snip-pin-slot", label: "吸框贴图", subtitle: "Pin", icon: "scissors", isOpenPanel: false },
+  { index: 7, dir: "↖", actionId: "__open_full_panel__", label: "全量面板", subtitle: "搜索全部", icon: "search", isOpenPanel: true },
+];
+
+const INITIAL_OPEN: RadialOpenPayload = {
+  mode: "hold_flick_release",
+  slots: PREVIEW_SLOTS,
+  contextLabel: "8 方向轮盘",
+  deadzonePx: 26,
+  hoverTriggerPx: 58,
+  windowSize: 320,
+  theme: "system",
+};
+
+interface RadialMenuProps {
+  api?: OmniBridgeApi;
+  initialOpen?: RadialOpenPayload;
+  initialMove?: RadialMovePayload;
+}
+
+export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: RadialMenuProps) {
+  const api = useMemo(() => injectedApi ?? createTauriBridgeApi(), [injectedApi]);
+  const [openData, setOpenData] = useState<RadialOpenPayload>(initialOpen ?? INITIAL_OPEN);
+  const [mode, setMode] = useState<RadialInteractionMode>(
+    (initialOpen ?? INITIAL_OPEN).mode,
+  );
+  const [move, setMove] = useState<RadialMovePayload>(
+    initialMove ?? { dx: 0, dy: 0, sector: null },
+  );
+
+  useEffect(() => {
+    document.documentElement.classList.add("is-transparent-window");
+    document.body.classList.add("is-transparent-window");
+    return () => {
+      document.documentElement.classList.remove("is-transparent-window");
+      document.body.classList.remove("is-transparent-window");
+    };
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (openData.theme === "system") {
+      root.removeAttribute("data-theme");
+    } else {
+      root.setAttribute("data-theme", openData.theme);
+    }
+  }, [openData.theme]);
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    const bind = async () => {
+      const subs = await Promise.all([
+        api.onRadialOpen((payload) => {
+          if (!active) return;
+          setOpenData(payload);
+          setMode(payload.mode);
+          setMove({ dx: 0, dy: 0, sector: null });
+        }),
+        api.onRadialMove((m) => {
+          if (!active) return;
+          setMove(m);
+        }),
+        api.onRadialMode((m) => {
+          if (!active) return;
+          setMode(m.mode);
+        }),
+        api.onRadialClose(() => {
+          if (!active) return;
+          setMove({ dx: 0, dy: 0, sector: null });
+        }),
+      ]);
+      unlisteners.push(...subs);
+    };
+
+    void bind();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void api.cancelRadialMenu();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      active = false;
+      window.removeEventListener("keydown", onKeyDown);
+      for (const fn of unlisteners) fn();
+    };
+  }, [api]);
+
+  const size = openData.windowSize || 320;
+  const cx = size / 2;
+  const cy = size / 2;
+  const outerR = Math.round(size * 0.42); // ~134px on 320x320, leaving crisp top clearance for context pill
+  const deadR = Math.max(22, Math.min(44, openData.deadzonePx || 26));
+  const hoverR = Math.max(deadR + 16, Math.min(outerR - 14, openData.hoverTriggerPx || 58));
+
+  const clampedDist = Math.min(outerR - 4, Math.hypot(move.dx, move.dy));
+  const pointerAngle = Math.atan2(move.dy, move.dx);
+  const px = cx + (clampedDist > 0 ? Math.cos(pointerAngle) * clampedDist : 0);
+  const py = cy + (clampedDist > 0 ? Math.sin(pointerAngle) * clampedDist : 0);
+
+  const isWaitingRelease = mode === "hover_exit_waiting_release";
+  const isHoverActive = mode === "hover_exit_active";
+  const activeSector = isWaitingRelease ? null : move.sector;
+
+  const centerText = isWaitingRelease
+    ? "松开右键"
+    : activeSector !== null && openData.slots[activeSector]
+      ? openData.slots[activeSector].dir
+      : isHoverActive
+        ? "轻滑触发"
+        : "取消";
+
+  const centerSubText = isWaitingRelease
+    ? "再轻滑触发"
+    : isHoverActive && activeSector === null
+      ? "越虚线即发"
+      : "";
+
+  return (
+    <div
+      className="radial-overlay-root"
+      data-testid="radial-menu-root"
+      onContextMenu={(e) => e.preventDefault()}
+      onWheel={(e) => {
+        // Absorb any stray elevated-AHK wheel tick while wheel sits over cursor!
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
+      <div className="radial-ctx-pill" data-testid="radial-context-label">
+        {openData.contextLabel}
+      </div>
+
+      <svg
+        className="radial-svg"
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        role="menu"
+        aria-label="8 方向快捷轮盘"
+      >
+        <defs>
+          <filter id="radial-shadow" x="-15%" y="-15%" width="130%" height="130%">
+            <feDropShadow dx="0" dy="4" stdDeviation="6" floodColor="#0f172a" floodOpacity="0.22" />
+          </filter>
+        </defs>
+
+        <g filter="url(#radial-shadow)">
+          {openData.slots.slice(0, 8).map((slot, i) => {
+            const angle = ANGLES_DEG[i];
+            const a0 = ((angle - 22.5) * Math.PI) / 180;
+            const a1 = ((angle + 22.5) * Math.PI) / 180;
+            const x1 = cx + deadR * Math.cos(a0);
+            const y1 = cy + deadR * Math.sin(a0);
+            const x2 = cx + outerR * Math.cos(a0);
+            const y2 = cy + outerR * Math.sin(a0);
+            const x3 = cx + outerR * Math.cos(a1);
+            const y3 = cy + outerR * Math.sin(a1);
+            const x4 = cx + deadR * Math.cos(a1);
+            const y4 = cy + deadR * Math.sin(a1);
+            const d = `M ${x1} ${y1} L ${x2} ${y2} A ${outerR} ${outerR} 0 0 1 ${x3} ${y3} L ${x4} ${y4} A ${deadR} ${deadR} 0 0 0 ${x1} ${y1} Z`;
+
+            const isActive = activeSector === i;
+            const midR = deadR + (outerR - deadR) * 0.61;
+            const rad = (angle * Math.PI) / 180;
+            const lx = cx + midR * Math.cos(rad);
+            const ly = cy + midR * Math.sin(rad);
+
+            return (
+              <g
+                key={`${slot.actionId}-${i}`}
+                className={`radial-wedge ${isActive ? "is-active" : ""} ${slot.isOpenPanel ? "is-panel-slot" : ""}`}
+                data-testid={`radial-sector-${i}`}
+                data-active={isActive ? "true" : "false"}
+                onClick={() => {
+                  if (!isWaitingRelease) {
+                    void api.commitRadialSector(i);
+                  }
+                }}
+              >
+                <path d={d} className="radial-wedge-path" />
+                <text x={lx} y={ly - 2} textAnchor="middle" className="radial-wedge-title">
+                  {slot.dir} {slot.label}
+                </text>
+                <text x={lx} y={ly + 10} textAnchor="middle" className="radial-wedge-sub">
+                  {slot.subtitle}
+                </text>
+              </g>
+            );
+          })}
+        </g>
+
+        {(isHoverActive || isWaitingRelease) && (
+          <circle
+            cx={cx}
+            cy={cy}
+            r={hoverR}
+            className={`radial-hover-ring ${isWaitingRelease ? "is-locked" : "is-armed"}`}
+          />
+        )}
+
+        <g
+          className="radial-hub"
+          data-testid="radial-hub"
+          onClick={() => void api.cancelRadialMenu()}
+        >
+          <circle
+            cx={cx}
+            cy={cy}
+            r={deadR}
+            className={`radial-hub-circle ${isWaitingRelease ? "is-waiting" : ""}`}
+          />
+          <text
+            x={cx}
+            y={centerSubText ? cy - 2 : cy + 4}
+            textAnchor="middle"
+            className="radial-hub-text"
+          >
+            {centerText}
+          </text>
+          {centerSubText && (
+            <text x={cx} y={cy + 10} textAnchor="middle" className="radial-hub-sub">
+              {centerSubText}
+            </text>
+          )}
+        </g>
+
+        {clampedDist >= 6 && (
+          <g className="radial-pointer-vec" pointerEvents="none">
+            <line x1={cx} y1={cy} x2={px} y2={py} className="radial-vec-line" />
+            <circle cx={px} cy={py} r={4} className="radial-vec-dot" />
+          </g>
+        )}
+      </svg>
+    </div>
+  );
+}

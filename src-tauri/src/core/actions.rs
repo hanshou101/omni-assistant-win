@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -22,12 +22,40 @@ pub struct ActionSettings {
     pub long_right_click_ms: u64,
     #[serde(default = "default_long_right_click_move_tolerance_px")]
     pub long_right_click_move_tolerance_px: i32,
+    /// `"radial_hover_exit"` (v0.2.0 default: pops 8-dir radial wheel centered at cursor; release
+    /// RButton cleanly so AHK exits with 0 scroll, then glide past inner ring to auto-fire)
+    /// | `"panel"` (classic Super Panel trigger).
+    #[serde(default = "default_long_right_click_mode")]
+    pub long_right_click_mode: String,
     #[serde(default = "default_true")]
     pub middle_click_enabled: bool,
+    /// `"radial_or_panel"` (v0.2.0 default: hold & flick >= deadzone = 0ms 8-dir blind fire;
+    /// stationary click < deadzone = zero-distance panel) | `"panel_only"` | `"radial_only"`.
+    #[serde(default = "default_middle_button_mode")]
+    pub middle_button_mode: String,
     #[serde(default)]
     pub double_tap_ctrl_enabled: bool,
     #[serde(default = "default_side_button_trigger")]
     pub side_button_trigger: String,
+    /// `"radial"` (default when sideButtonTrigger != none) | `"panel"`.
+    #[serde(default = "default_side_button_mode")]
+    pub side_button_mode: String,
+    /// `"compact_cursor_anchor"` (v0.2.0 default: Row #1 lands directly under cursor = 0px travel,
+    /// smart bottom-flip reversal, wheel cycle, Space/1-6 left-hand confirm) | `"classic_full"`.
+    #[serde(default = "default_panel_layout")]
+    pub panel_layout: String,
+    /// Circular center deadzone radius (logical px) for the 8-direction radial wheel.
+    #[serde(default = "default_radial_deadzone_px")]
+    pub radial_deadzone_px: i32,
+    /// Auto-fire glide radius (logical px) for long-right-click hover-exit radial mode.
+    #[serde(default = "default_radial_hover_trigger_px")]
+    pub radial_hover_trigger_px: i32,
+    /// `"hybrid_anchored"` (default) | `"fixed_global"` | `"full_context_profiles"`.
+    #[serde(default = "default_radial_context_mode")]
+    pub radial_context_mode: String,
+    /// Optional per-context custom 8-direction slot overrides (`default`, `text`, `image`, `files`, `empty`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub radial_slots: BTreeMap<String, Vec<String>>,
     #[serde(default = "default_true")]
     pub auto_hide_on_blur: bool,
     #[serde(default = "default_clipboard_hotkey")]
@@ -43,6 +71,27 @@ fn default_long_right_click_ms() -> u64 {
 }
 fn default_long_right_click_move_tolerance_px() -> i32 {
     8
+}
+fn default_long_right_click_mode() -> String {
+    "radial_hover_exit".to_string()
+}
+fn default_middle_button_mode() -> String {
+    "radial_or_panel".to_string()
+}
+fn default_side_button_mode() -> String {
+    "radial".to_string()
+}
+fn default_panel_layout() -> String {
+    "compact_cursor_anchor".to_string()
+}
+fn default_radial_deadzone_px() -> i32 {
+    26
+}
+fn default_radial_hover_trigger_px() -> i32 {
+    58
+}
+fn default_radial_context_mode() -> String {
+    "hybrid_anchored".to_string()
 }
 fn default_true() -> bool {
     true
@@ -69,9 +118,17 @@ impl Default for ActionSettings {
             long_right_click_enabled: default_true(),
             long_right_click_ms: default_long_right_click_ms(),
             long_right_click_move_tolerance_px: default_long_right_click_move_tolerance_px(),
+            long_right_click_mode: default_long_right_click_mode(),
             middle_click_enabled: default_true(),
+            middle_button_mode: default_middle_button_mode(),
             double_tap_ctrl_enabled: false,
             side_button_trigger: default_side_button_trigger(),
+            side_button_mode: default_side_button_mode(),
+            panel_layout: default_panel_layout(),
+            radial_deadzone_px: default_radial_deadzone_px(),
+            radial_hover_trigger_px: default_radial_hover_trigger_px(),
+            radial_context_mode: default_radial_context_mode(),
+            radial_slots: BTreeMap::new(),
             auto_hide_on_blur: default_true(),
             clipboard_hotkey: default_clipboard_hotkey(),
             clipboard_auto_paste_window_sec: default_clipboard_window_sec(),
@@ -159,10 +216,21 @@ settings:
   longRightClickEnabled: true
   longRightClickMs: 260
   longRightClickMoveTolerancePx: 8
+  # "radial_hover_exit" (v0.2.0 默认：弹出8方向轮盘，松开右键后轻滑触边即发，零AHK滚页) | "panel" (老方式直接弹面板)
+  longRightClickMode: "radial_hover_exit"
   middleClickEnabled: true
+  # "radial_or_panel" (v0.2.0 默认：按住甩动>=26px秒发8方向轮盘，原地短点开面板) | "panel_only" | "radial_only"
+  middleButtonMode: "radial_or_panel"
   # 默认关闭：Win10 微信输入法默认使用 Ctrl 切换中英文，避免误触发（如使用其他输入法可按需开启）
   doubleTapCtrlEnabled: false
   sideButtonTrigger: "none"
+  sideButtonMode: "radial"
+  # "compact_cursor_anchor" (v0.2.0 默认：指针即首项0px位移+底部自动倒序+滚轮切项) | "classic_full" (v0.1.4 经典大面板)
+  panelLayout: "compact_cursor_anchor"
+  radialDeadzonePx: 26
+  radialHoverTriggerPx: 58
+  # "hybrid_anchored" (默认：↖固定展开全量面板，其余按上下文适配) | "fixed_global" | "full_context_profiles"
+  radialContextMode: "hybrid_anchored"
   autoHideOnBlur: true
   clipboardHotkey: "Alt+Q"
   clipboardAutoPasteWindowSec: 3
@@ -454,6 +522,69 @@ pub fn validate_config(config: &ActionsConfig) -> Result<(), ActionsError> {
     if !matches!(side_btn.as_str(), "" | "none" | "xbutton1" | "xbutton2") {
         return Err(ActionsError::Validation(
             "sideButtonTrigger must be one of: none, xbutton1, xbutton2".into(),
+        ));
+    }
+    let lrc_mode = config
+        .settings
+        .long_right_click_mode
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(lrc_mode.as_str(), "" | "radial_hover_exit" | "panel") {
+        return Err(ActionsError::Validation(
+            "longRightClickMode must be one of: radial_hover_exit, panel".into(),
+        ));
+    }
+    let mid_mode = config
+        .settings
+        .middle_button_mode
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        mid_mode.as_str(),
+        "" | "radial_or_panel" | "panel_only" | "radial_only"
+    ) {
+        return Err(ActionsError::Validation(
+            "middleButtonMode must be one of: radial_or_panel, panel_only, radial_only".into(),
+        ));
+    }
+    let side_mode = config.settings.side_button_mode.trim().to_ascii_lowercase();
+    if !matches!(side_mode.as_str(), "" | "radial" | "panel") {
+        return Err(ActionsError::Validation(
+            "sideButtonMode must be one of: radial, panel".into(),
+        ));
+    }
+    let layout_mode = config.settings.panel_layout.trim().to_ascii_lowercase();
+    if !matches!(
+        layout_mode.as_str(),
+        "" | "compact_cursor_anchor" | "classic_full"
+    ) {
+        return Err(ActionsError::Validation(
+            "panelLayout must be one of: compact_cursor_anchor, classic_full".into(),
+        ));
+    }
+    if config.settings.radial_deadzone_px < 12 || config.settings.radial_deadzone_px > 80 {
+        return Err(ActionsError::Validation(
+            "radialDeadzonePx must be between 12 and 80".into(),
+        ));
+    }
+    if config.settings.radial_hover_trigger_px < 32 || config.settings.radial_hover_trigger_px > 160
+    {
+        return Err(ActionsError::Validation(
+            "radialHoverTriggerPx must be between 32 and 160".into(),
+        ));
+    }
+    let radial_ctx = config
+        .settings
+        .radial_context_mode
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        radial_ctx.as_str(),
+        "" | "hybrid_anchored" | "fixed_global" | "full_context_profiles"
+    ) {
+        return Err(ActionsError::Validation(
+            "radialContextMode must be one of: hybrid_anchored, fixed_global, full_context_profiles"
+                .into(),
         ));
     }
     if config.actions.is_empty() {

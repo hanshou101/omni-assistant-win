@@ -1661,3 +1661,318 @@ body.is-transparent-window #root {
   color: var(--text);
   font-size: 12px;
 }
+
+/* ---------- v0.2.0 Scheme B: Zero-Distance Cursor-Anchored Compact Panel ---------- */
+
+.compact-super-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  border-radius: 10px;
+  overflow: hidden;
+  outline: none;
+}
+
+.compact-action-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 5px 6px;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.compact-action-row {
+  height: 40px;
+  min-height: 40px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font-size: 13px;
+  transition: background-color 60ms ease;
+}
+
+.compact-action-row:hover {
+  background: var(--surface-hover);
+}
+
+.compact-action-row.is-selected {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.compact-num-badge {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: ui-monospace, Consolas, monospace;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.compact-action-row.is-selected .compact-num-badge {
+  background: rgba(255, 255, 255, 0.22);
+  color: var(--accent-contrast);
+  border-color: transparent;
+}
+
+.compact-action-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compact-action-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.compact-prefix {
+  font-size: 10.5px;
+  font-family: ui-monospace, Consolas, monospace;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.compact-action-row.is-selected .compact-prefix {
+  background: rgba(255, 255, 255, 0.18);
+  color: var(--accent-contrast);
+  border-color: transparent;
+}
+
+.compact-fire-hint {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.22);
+  color: var(--accent-contrast);
+}
+
+.compact-utility-bar {
+  height: 38px;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.compact-utility-bar.is-bottom {
+  border-top: 1px solid var(--border);
+}
+
+.compact-utility-bar.is-top {
+  border-bottom: 1px solid var(--border);
+}
+
+.compact-ctx-chip {
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 96px;
+}
+
+.compact-hint-text {
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-util-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.compact-util-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.compact-util-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+/* ---------- v0.2.0 Scheme A: 8-Direction Radial Pie Menu ---------- */
+
+.radial-overlay-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+.radial-ctx-pill {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 17px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+  pointer-events: none;
+  z-index: 5;
+  white-space: nowrap;
+}
+
+.radial-svg {
+  display: block;
+}
+
+.radial-wedge {
+  cursor: pointer;
+}
+
+.radial-wedge-path {
+  fill: color-mix(in srgb, var(--surface) 92%, transparent);
+  stroke: var(--border);
+  stroke-width: 1.1;
+  transition: fill 60ms ease, stroke 60ms ease;
+}
+
+.radial-wedge.is-panel-slot .radial-wedge-path {
+  fill: color-mix(in srgb, var(--bg) 94%, transparent);
+}
+
+.radial-wedge:hover .radial-wedge-path {
+  fill: var(--surface-hover);
+}
+
+.radial-wedge.is-active .radial-wedge-path {
+  fill: var(--accent);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.radial-wedge-title {
+  fill: var(--text);
+  font-size: 10.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.radial-wedge-sub {
+  fill: var(--text-muted);
+  font-size: 9px;
+  pointer-events: none;
+}
+
+.radial-wedge.is-active .radial-wedge-title {
+  fill: var(--accent-contrast);
+}
+
+.radial-wedge.is-active .radial-wedge-sub {
+  fill: color-mix(in srgb, var(--accent-contrast) 85%, transparent);
+}
+
+.radial-hover-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.radial-hover-ring.is-locked {
+  stroke: var(--warn);
+  stroke-opacity: 0.65;
+}
+
+.radial-hover-ring.is-armed {
+  stroke: var(--accent);
+  stroke-opacity: 0.8;
+}
+
+.radial-hub {
+  cursor: pointer;
+}
+
+.radial-hub-circle {
+  fill: var(--bg);
+  stroke: var(--border);
+  stroke-width: 1.6;
+}
+
+.radial-hub-circle.is-waiting {
+  fill: var(--warn-bg);
+  stroke: var(--warn);
+  stroke-width: 2;
+}
+
+.radial-hub-text {
+  fill: var(--text);
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.radial-hub-circle.is-waiting + .radial-hub-text {
+  fill: var(--warn);
+}
+
+.radial-hub-sub {
+  fill: var(--text-muted);
+  font-size: 8.5px;
+  pointer-events: none;
+}
+
+.radial-vec-line {
+  stroke: #ef4444;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.radial-vec-dot {
+  fill: #ef4444;
+}

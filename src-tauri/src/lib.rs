@@ -21,7 +21,7 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::sync::watch;
 
-use crate::core::actions::ActionsConfig;
+use crate::core::actions::{filter_and_rank_actions, ActionsConfig};
 use crate::core::bridge_models::BridgeStatusSummary;
 use crate::core::cli::CliCommand;
 use crate::core::color::PixelMagnifierPatch;
@@ -29,14 +29,21 @@ use crate::core::file_processor::{
     inspect_multimodal_file, inspect_pdf_file, mime_from_extension, process_image_file,
     ImageProcessOp, ImageProcessResult, MultimodalFileInspect,
 };
-use crate::core::gesture::{GestureConfig, SideButtonTrigger};
+use crate::core::gesture::{
+    GestureConfig, LongRightClickMode, MiddleButtonMode, RadialHookEvent, SideButtonMode,
+    SideButtonTrigger,
+};
 use crate::core::ocr::OcrResultPayload;
 use crate::core::paths::{actions_yaml_path, resolve_home_dir, settings_json_path};
-use crate::core::positioning::compute_panel_position;
+use crate::core::positioning::{compute_cursor_anchored_panel_position, compute_panel_position};
 use crate::core::protocol::{
     ContextPayload, CursorPos, FileEntry, ImageContext, ImageSource, ScreenRect, TriggerSource,
 };
 use crate::core::qr::{decode_qr_from_rgba, QrScanResult};
+use crate::core::radial::{
+    compute_radial_window_placement, resolve_radial_slots, RadialInteractionMode, RadialSlotItem,
+    OPEN_FULL_PANEL_ACTION_ID, RADIAL_WINDOW_LOGICAL_SIZE,
+};
 use crate::core::registry_spec::ContextMenuStatus;
 use crate::core::settings::{
     load_or_create_settings, save_settings, LocalSettings, MediaTranscribeConfig,
@@ -69,6 +76,7 @@ use crate::services::updater::{
 use crate::services::vlm_client::VlmClient;
 
 pub const SUPER_PANEL_LABEL: &str = "super-panel";
+pub const RADIAL_MENU_LABEL: &str = "radial-menu";
 pub const SNIP_OVERLAY_LABEL: &str = "snip-overlay";
 pub const EYEDROPPER_OVERLAY_LABEL: &str = "eyedropper-overlay";
 
@@ -76,7 +84,16 @@ const PANEL_LOGICAL_WIDTH: i32 = 620;
 const PANEL_LOGICAL_HEIGHT: i32 = 540;
 const PANEL_CURSOR_OFFSET: (i32, i32) = (12, 12);
 
+const COMPACT_PANEL_LOGICAL_WIDTH: i32 = 392;
+const COMPACT_PANEL_ROW_HEIGHT: i32 = 42;
+const COMPACT_PANEL_CHROME_HEIGHT: i32 = 40;
+
 pub const EVENT_CONTEXT_UPDATED: &str = "omni://context-updated";
+pub const EVENT_PANEL_LAYOUT: &str = "omni://panel-layout";
+pub const EVENT_RADIAL_OPEN: &str = "omni://radial-open";
+pub const EVENT_RADIAL_MOVE: &str = "omni://radial-move";
+pub const EVENT_RADIAL_MODE: &str = "omni://radial-mode";
+pub const EVENT_RADIAL_CLOSE: &str = "omni://radial-close";
 pub const EVENT_ACTIONS_UPDATED: &str = "omni://actions-updated";
 pub const EVENT_ACTIONS_ERROR: &str = "omni://actions-error";
 pub const EVENT_BRIDGE_UPDATED: &str = "omni://bridge-updated";
@@ -95,9 +112,56 @@ const BLUR_HIDE_GRACE_MS: u64 = 220;
 /// elevated AHK's unswallowed fallback `Send {RButton}` cannot dismiss our Super Panel.
 const COEXIST_RELEASE_SHIELD_MS: u64 = 380;
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelLayoutPayload {
+    pub compact: bool,
+    pub reverse_order: bool,
+    pub suppress_wheel_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadialOpenPayload {
+    pub mode: RadialInteractionMode,
+    pub slots: Vec<RadialSlotItem>,
+    pub context_label: String,
+    pub deadzone_px: i32,
+    pub hover_trigger_px: i32,
+    pub window_size: i32,
+    pub theme: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadialMovePayload {
+    pub dx: i32,
+    pub dy: i32,
+    pub sector: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadialModePayload {
+    pub mode: RadialInteractionMode,
+}
+
+#[derive(Debug, Clone)]
+pub struct RadialActiveSession {
+    pub source: TriggerSource,
+    pub anchor: CursorPos,
+    pub context: ContextPayload,
+    pub foreground_hwnd: Option<isize>,
+    pub slots: Vec<RadialSlotItem>,
+    pub scale_factor: f64,
+    pub mode: RadialInteractionMode,
+}
+
 pub struct TrayToggleItems {
     pub long_right_click: CheckMenuItem<Wry>,
     pub middle_click: CheckMenuItem<Wry>,
+    pub radial_enabled: CheckMenuItem<Wry>,
+    pub compact_anchor_panel: CheckMenuItem<Wry>,
     pub double_tap_ctrl: CheckMenuItem<Wry>,
     pub auto_hide_blur: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
@@ -112,6 +176,7 @@ pub struct AppState {
     pub settings: RwLock<LocalSettings>,
     pub current_context: RwLock<ContextPayload>,
     pub foreground_hwnd: Mutex<Option<isize>>,
+    pub radial_session: Mutex<Option<RadialActiveSession>>,
     pub bridge_status: RwLock<BridgeStatusSummary>,
     pub bridge_client: BridgeClient,
     pub vlm_client: VlmClient,
@@ -211,13 +276,27 @@ struct UpdateTriggerSettingsRequest {
     #[serde(default)]
     long_right_click_ms: Option<u64>,
     #[serde(default)]
+    long_right_click_mode: Option<String>,
+    #[serde(default)]
     middle_click_enabled: Option<bool>,
+    #[serde(default)]
+    middle_button_mode: Option<String>,
     #[serde(default)]
     double_tap_ctrl_enabled: Option<bool>,
     #[serde(default)]
     auto_hide_on_blur: Option<bool>,
     #[serde(default)]
     side_button_trigger: Option<String>,
+    #[serde(default)]
+    side_button_mode: Option<String>,
+    #[serde(default)]
+    panel_layout: Option<String>,
+    #[serde(default)]
+    radial_deadzone_px: Option<i32>,
+    #[serde(default)]
+    radial_hover_trigger_px: Option<i32>,
+    #[serde(default)]
+    radial_context_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -266,10 +345,27 @@ fn gesture_config_from_actions(cfg: &ActionsConfig) -> GestureConfig {
         long_right_click_enabled: cfg.settings.long_right_click_enabled,
         long_right_click_ms: cfg.settings.long_right_click_ms,
         move_tolerance_px: cfg.settings.long_right_click_move_tolerance_px,
+        long_right_click_mode: LongRightClickMode::from_config_str(
+            &cfg.settings.long_right_click_mode,
+        ),
         middle_click_enabled: cfg.settings.middle_click_enabled,
+        middle_button_mode: MiddleButtonMode::from_config_str(&cfg.settings.middle_button_mode),
         double_tap_ctrl_enabled: cfg.settings.double_tap_ctrl_enabled,
         side_button_trigger: SideButtonTrigger::from_config_str(&cfg.settings.side_button_trigger),
+        side_button_mode: SideButtonMode::from_config_str(&cfg.settings.side_button_mode),
+        radial_deadzone_px: cfg.settings.radial_deadzone_px,
+        radial_hover_trigger_px: cfg.settings.radial_hover_trigger_px,
     }
+}
+
+fn is_radial_enabled_in_settings(cfg: &ActionsConfig) -> bool {
+    !cfg.settings
+        .middle_button_mode
+        .eq_ignore_ascii_case("panel_only")
+        || !cfg
+            .settings
+            .long_right_click_mode
+            .eq_ignore_ascii_case("panel")
 }
 
 fn sync_tray_checkmarks(state: &AppState, cfg: &ActionsConfig) {
@@ -281,6 +377,14 @@ fn sync_tray_checkmarks(state: &AppState, cfg: &ActionsConfig) {
             let _ = items
                 .middle_click
                 .set_checked(cfg.settings.middle_click_enabled);
+            let _ = items
+                .radial_enabled
+                .set_checked(is_radial_enabled_in_settings(cfg));
+            let _ = items.compact_anchor_panel.set_checked(
+                !cfg.settings
+                    .panel_layout
+                    .eq_ignore_ascii_case("classic_full"),
+            );
             let _ = items
                 .double_tap_ctrl
                 .set_checked(cfg.settings.double_tap_ctrl_enabled);
@@ -343,6 +447,15 @@ fn show_super_panel_with_context(
     context: ContextPayload,
     foreground_hwnd: Option<isize>,
 ) {
+    show_super_panel_with_context_mode(app, context, foreground_hwnd, false);
+}
+
+fn show_super_panel_with_context_mode(
+    app: &AppHandle,
+    context: ContextPayload,
+    foreground_hwnd: Option<isize>,
+    force_full_layout: bool,
+) {
     let state = Arc::clone(&app.state::<Arc<AppState>>());
     let cursor = context.cursor;
 
@@ -359,19 +472,79 @@ fn show_super_panel_with_context(
         .map(|s| s.enable_webview_low_memory)
         .unwrap_or(false);
 
-    let monitors = platform::enumerate_monitor_work_areas();
-    let placement = compute_panel_position(
-        cursor,
-        PANEL_LOGICAL_WIDTH,
-        PANEL_LOGICAL_HEIGHT,
-        &monitors,
-        PANEL_CURSOR_OFFSET,
+    let is_mouse_trigger = matches!(
+        context.trigger,
+        TriggerSource::MiddleClick | TriggerSource::LongRightClick | TriggerSource::SideButton
     );
-    let panel_rect = ScreenRect {
-        x: placement.x,
-        y: placement.y,
-        width: placement.width.max(360),
-        height: placement.height.max(280),
+    let (use_compact, compact_item_count) = state
+        .actions
+        .read()
+        .map(|cfg| {
+            let want_compact = !force_full_layout
+                && is_mouse_trigger
+                && !cfg
+                    .settings
+                    .panel_layout
+                    .eq_ignore_ascii_case("classic_full");
+            let count = filter_and_rank_actions(&cfg, context.kind, "")
+                .len()
+                .clamp(1, 6);
+            (want_compact, count)
+        })
+        .unwrap_or((false, 5));
+
+    let monitors = platform::enumerate_monitor_work_areas();
+    let (panel_rect, layout_payload) = if use_compact {
+        let anchored = compute_cursor_anchored_panel_position(
+            cursor,
+            COMPACT_PANEL_LOGICAL_WIDTH,
+            compact_item_count,
+            COMPACT_PANEL_ROW_HEIGHT,
+            COMPACT_PANEL_CHROME_HEIGHT,
+            &monitors,
+        );
+        (
+            ScreenRect {
+                x: anchored.x,
+                y: anchored.y,
+                width: anchored.width.max(300),
+                height: anchored.height.max(120),
+            },
+            PanelLayoutPayload {
+                compact: true,
+                reverse_order: anchored.reverse_order,
+                suppress_wheel_ms: if context.trigger == TriggerSource::LongRightClick {
+                    420
+                } else {
+                    0
+                },
+            },
+        )
+    } else {
+        let placement = compute_panel_position(
+            cursor,
+            PANEL_LOGICAL_WIDTH,
+            PANEL_LOGICAL_HEIGHT,
+            &monitors,
+            PANEL_CURSOR_OFFSET,
+        );
+        (
+            ScreenRect {
+                x: placement.x,
+                y: placement.y,
+                width: placement.width.max(360),
+                height: placement.height.max(280),
+            },
+            PanelLayoutPayload {
+                compact: false,
+                reverse_order: false,
+                suppress_wheel_ms: if context.trigger == TriggerSource::LongRightClick {
+                    420
+                } else {
+                    0
+                },
+            },
+        )
     };
 
     state
@@ -400,11 +573,336 @@ fn show_super_panel_with_context(
             ));
             let _ = window.set_position(PhysicalPosition::new(panel_rect.x, panel_rect.y));
             let _ = window.emit(EVENT_PANEL_PINNED, false);
+            let _ = window.emit(EVENT_PANEL_LAYOUT, &layout_payload);
             let _ = window.emit(EVENT_CONTEXT_UPDATED, &context);
             let _ = window.show();
             force_focus_window(&window);
         }
     });
+}
+
+fn format_radial_context_label(ctx: &ContextPayload) -> String {
+    match ctx.kind {
+        crate::core::protocol::ContextKind::Url => "链接 URL".into(),
+        crate::core::protocol::ContextKind::Text => {
+            let n = ctx.text.as_deref().map(|s| s.chars().count()).unwrap_or(0);
+            format!("选中文本 · {n} 字")
+        }
+        crate::core::protocol::ContextKind::Files => {
+            let n = ctx.files.as_ref().map(|f| f.len()).unwrap_or(0);
+            format!("选中 {n} 个文件")
+        }
+        crate::core::protocol::ContextKind::Image => "图像上下文".into(),
+        crate::core::protocol::ContextKind::Window => ctx
+            .foreground_app
+            .as_ref()
+            .map(|a| format!("窗口 · {}", a.exe))
+            .unwrap_or_else(|| "活动窗口".into()),
+        _ => "快捷轮盘".into(),
+    }
+}
+
+fn hide_radial_menu_window(app: &AppHandle) {
+    let app_for_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_for_main.get_webview_window(RADIAL_MENU_LABEL) {
+            let _ = win.emit(EVENT_RADIAL_CLOSE, true);
+            let _ = win.hide();
+        }
+    });
+}
+
+fn execute_radial_sector_session(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    session: RadialActiveSession,
+    sector: usize,
+) {
+    let Some(slot) = session.slots.get(sector).cloned() else {
+        return;
+    };
+
+    if slot.is_open_panel || slot.action_id == OPEN_FULL_PANEL_ACTION_ID {
+        show_super_panel_with_context_mode(app, session.context, session.foreground_hwnd, true);
+        return;
+    }
+
+    if let Ok(mut ctx) = state.current_context.write() {
+        *ctx = session.context.clone();
+    }
+    if let Ok(mut hwnd_slot) = state.foreground_hwnd.lock() {
+        *hwnd_slot = session.foreground_hwnd;
+    }
+
+    let app_clone = app.clone();
+    let state_arc = Arc::clone(state);
+    let action_id = slot.action_id.clone();
+    let context = session.context;
+    let fg_hwnd = session.foreground_hwnd;
+
+    tauri::async_runtime::spawn(async move {
+        let cfg = state_arc
+            .actions
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| crate::core::actions::default_actions_config());
+        let local_settings = state_arc
+            .settings
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+
+        let res = execute_action(
+            &cfg,
+            &context,
+            &ExecuteActionRequest {
+                action_id,
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+            },
+            &state_arc.bridge_client,
+            &local_settings,
+            fg_hwnd,
+        )
+        .await;
+
+        match res {
+            ActionExecutionResult::OpenedUrls { message, .. } => {
+                let _ = app_clone.emit(EVENT_ACTION_TOAST, ToastPayload { ok: true, message });
+            }
+            ActionExecutionResult::Message { ok, message, .. } => {
+                let _ = app_clone.emit(EVENT_ACTION_TOAST, ToastPayload { ok, message });
+            }
+            ActionExecutionResult::LaunchOverlay { overlay, mode, .. } => {
+                let app_ov = app_clone.clone();
+                let st_ov = Arc::clone(&state_arc);
+                if overlay == "snip" {
+                    let snip_mode = parse_snip_mode(mode.as_deref());
+                    let cursor = platform::get_cursor_pos();
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let (uia, wins) = platform::collect_snip_snap_candidates(fg_hwnd, cursor);
+                    if let Ok(frame) = platform::capture_virtual_desktop() {
+                        let bounds = frame.bounds;
+                        if st_ov
+                            .snip_store
+                            .set_active_session(frame, snip_mode, uia, wins)
+                            .is_ok()
+                        {
+                            let _ = launch_fullscreen_overlay(
+                                &app_ov,
+                                SNIP_OVERLAY_LABEL,
+                                "snip-overlay",
+                                "智能吸框截图",
+                                bounds,
+                            );
+                        }
+                    }
+                } else if overlay == "eyedropper" {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    if let Ok(frame) = platform::capture_virtual_desktop() {
+                        let bounds = frame.bounds;
+                        if st_ov
+                            .snip_store
+                            .set_active_session(frame, SnipMode::Toolbar, Vec::new(), Vec::new())
+                            .is_ok()
+                        {
+                            let _ = launch_fullscreen_overlay(
+                                &app_ov,
+                                EYEDROPPER_OVERLAY_LABEL,
+                                "eyedropper",
+                                "屏幕取色器",
+                                bounds,
+                            );
+                        }
+                    }
+                }
+            }
+            other => {
+                show_super_panel_with_multimodal_result(&app_clone, Some(context), &other);
+            }
+        }
+    });
+}
+
+fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: RadialHookEvent) {
+    match event {
+        RadialHookEvent::Started {
+            source,
+            anchor,
+            mode,
+        } => {
+            let extra = state
+                .settings
+                .read()
+                .map(|s| s.extra_terminal_blacklist.clone())
+                .unwrap_or_default();
+            let captured = platform::capture_context_for_trigger(source, anchor, &extra);
+            if captured.suppressed_by_uac || captured.is_own_window {
+                if let Ok(hook_guard) = state.mouse_hook.lock() {
+                    if let Some(hook) = hook_guard.as_ref() {
+                        hook.cancel_radial();
+                    }
+                }
+                return;
+            }
+
+            let (slots, deadzone_phys, hover_phys) = state
+                .actions
+                .read()
+                .map(|cfg| {
+                    (
+                        resolve_radial_slots(&cfg, captured.payload.kind),
+                        cfg.settings.radial_deadzone_px,
+                        cfg.settings.radial_hover_trigger_px,
+                    )
+                })
+                .unwrap_or_else(|_| {
+                    let def = crate::core::actions::default_actions_config();
+                    (resolve_radial_slots(&def, captured.payload.kind), 26, 58)
+                });
+            let theme = state
+                .settings
+                .read()
+                .map(|s| s.theme.clone())
+                .unwrap_or_else(|_| "system".into());
+
+            let monitors = platform::enumerate_monitor_work_areas();
+            let placement =
+                compute_radial_window_placement(anchor, RADIAL_WINDOW_LOGICAL_SIZE, &monitors);
+            let scale = (placement.scale_factor_pct as f64 / 100.0).max(0.5);
+            let context_label = format_radial_context_label(&captured.payload);
+
+            let open_payload = RadialOpenPayload {
+                mode,
+                slots: slots.clone(),
+                context_label,
+                deadzone_px: ((deadzone_phys as f64) / scale).round().clamp(14.0, 60.0) as i32,
+                hover_trigger_px: ((hover_phys as f64) / scale).round().clamp(30.0, 120.0) as i32,
+                window_size: placement.logical_size,
+                theme,
+            };
+
+            if let Ok(mut guard) = state.radial_session.lock() {
+                *guard = Some(RadialActiveSession {
+                    source,
+                    anchor,
+                    context: captured.payload,
+                    foreground_hwnd: captured.foreground_hwnd,
+                    slots,
+                    scale_factor: scale,
+                    mode,
+                });
+            }
+
+            let app_for_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(win) = app_for_main.get_webview_window(RADIAL_MENU_LABEL) {
+                    let _ = win.set_size(PhysicalSize::new(
+                        placement.size as u32,
+                        placement.size as u32,
+                    ));
+                    let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
+                    let _ = win.emit(EVENT_RADIAL_OPEN, &open_payload);
+                    let _ = win.show();
+                    // In HoverExitWaitingRelease (long-right-click), bringing our centered wheel
+                    // to foreground ensures WindowFromPoint + foreground focus both belong to
+                    // OmniAssistant rather than Chrome, blocking stray AHK wheel scrolls!
+                    if mode == RadialInteractionMode::HoverExitWaitingRelease {
+                        force_focus_window(&win);
+                    }
+                }
+            });
+        }
+        RadialHookEvent::ReleaseArmed { .. } => {
+            if let Ok(mut guard) = state.radial_session.lock() {
+                if let Some(sess) = guard.as_mut() {
+                    sess.mode = RadialInteractionMode::HoverExitActive;
+                }
+            }
+            let app_for_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(win) = app_for_main.get_webview_window(RADIAL_MENU_LABEL) {
+                    let _ = win.emit(
+                        EVENT_RADIAL_MODE,
+                        &RadialModePayload {
+                            mode: RadialInteractionMode::HoverExitActive,
+                        },
+                    );
+                }
+            });
+        }
+        RadialHookEvent::Committed {
+            source,
+            anchor,
+            sector,
+        } => {
+            hide_radial_menu_window(app);
+            let existing = state.radial_session.lock().ok().and_then(|mut g| g.take());
+            let session = match existing {
+                Some(s) => s,
+                None => {
+                    // Ultra-fast 0ms blind flick (committed before radial window ever needed to show!)
+                    let extra = state
+                        .settings
+                        .read()
+                        .map(|s| s.extra_terminal_blacklist.clone())
+                        .unwrap_or_default();
+                    let captured = platform::capture_context_for_trigger(source, anchor, &extra);
+                    if captured.suppressed_by_uac || captured.is_own_window {
+                        return;
+                    }
+                    let slots = state
+                        .actions
+                        .read()
+                        .map(|cfg| resolve_radial_slots(&cfg, captured.payload.kind))
+                        .unwrap_or_else(|_| {
+                            let def = crate::core::actions::default_actions_config();
+                            resolve_radial_slots(&def, captured.payload.kind)
+                        });
+                    RadialActiveSession {
+                        source,
+                        anchor,
+                        context: captured.payload,
+                        foreground_hwnd: captured.foreground_hwnd,
+                        slots,
+                        scale_factor: 1.0,
+                        mode: RadialInteractionMode::HoldFlickRelease,
+                    }
+                }
+            };
+            execute_radial_sector_session(app, state, session, sector);
+        }
+        RadialHookEvent::Cancelled => {
+            if let Ok(mut guard) = state.radial_session.lock() {
+                *guard = None;
+            }
+            hide_radial_menu_window(app);
+        }
+        RadialHookEvent::Moved { .. } => {}
+    }
+}
+
+fn emit_radial_move_update(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    dx_phys: i32,
+    dy_phys: i32,
+    sector: Option<usize>,
+) {
+    let scale = state
+        .radial_session
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.scale_factor))
+        .unwrap_or(1.0)
+        .max(0.5);
+    let payload = RadialMovePayload {
+        dx: ((dx_phys as f64) / scale).round() as i32,
+        dy: ((dy_phys as f64) / scale).round() as i32,
+        sector,
+    };
+    let _ = app.emit_to(RADIAL_MENU_LABEL, EVENT_RADIAL_MOVE, &payload);
 }
 
 fn show_super_panel_with_multimodal_result(
@@ -473,6 +971,14 @@ fn show_super_panel_with_multimodal_result(
                 panel_rect.height as u32,
             ));
             let _ = window.set_position(PhysicalPosition::new(panel_rect.x, panel_rect.y));
+            let _ = window.emit(
+                EVENT_PANEL_LAYOUT,
+                &PanelLayoutPayload {
+                    compact: false,
+                    reverse_order: false,
+                    suppress_wheel_ms: 0,
+                },
+            );
             let _ = window.show();
             force_focus_window(&window);
             let _ = window.emit(EVENT_MULTIMODAL_RESULT, &result_clone);
@@ -819,6 +1325,109 @@ fn set_panel_pinned(app: AppHandle, pinned: bool, state: tauri::State<'_, Arc<Ap
 }
 
 #[tauri::command]
+fn resize_super_panel_mode(
+    app: AppHandle,
+    expanded: bool,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let cursor = state
+        .current_context
+        .read()
+        .map(|c| c.cursor)
+        .unwrap_or_else(|_| platform::get_cursor_pos());
+    let monitors = platform::enumerate_monitor_work_areas();
+    let placement = if expanded {
+        compute_panel_position(
+            cursor,
+            PANEL_LOGICAL_WIDTH,
+            PANEL_LOGICAL_HEIGHT,
+            &monitors,
+            PANEL_CURSOR_OFFSET,
+        )
+    } else {
+        let count = state
+            .actions
+            .read()
+            .ok()
+            .and_then(|cfg| {
+                state.current_context.read().ok().map(|ctx| {
+                    filter_and_rank_actions(&cfg, ctx.kind, "")
+                        .len()
+                        .clamp(1, 6)
+                })
+            })
+            .unwrap_or(5);
+        let anchored = compute_cursor_anchored_panel_position(
+            cursor,
+            COMPACT_PANEL_LOGICAL_WIDTH,
+            count,
+            COMPACT_PANEL_ROW_HEIGHT,
+            COMPACT_PANEL_CHROME_HEIGHT,
+            &monitors,
+        );
+        crate::core::positioning::PanelPlacement {
+            x: anchored.x,
+            y: anchored.y,
+            width: anchored.width,
+            height: anchored.height,
+        }
+    };
+    let panel_rect = ScreenRect {
+        x: placement.x,
+        y: placement.y,
+        width: placement.width.max(300),
+        height: placement.height.max(120),
+    };
+    if let Ok(hook_guard) = state.mouse_hook.lock() {
+        if let Some(hook) = hook_guard.as_ref() {
+            hook.set_panel_bounds(true, Some(panel_rect));
+        }
+    }
+    let app_for_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = app_for_main.get_webview_window(SUPER_PANEL_LABEL) {
+            let _ = window.set_size(PhysicalSize::new(
+                panel_rect.width as u32,
+                panel_rect.height as u32,
+            ));
+            let _ = window.set_position(PhysicalPosition::new(panel_rect.x, panel_rect.y));
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn commit_radial_sector(
+    app: AppHandle,
+    sector: usize,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    if let Ok(hook_guard) = state.mouse_hook.lock() {
+        if let Some(hook) = hook_guard.as_ref() {
+            hook.cancel_radial();
+        }
+    }
+    hide_radial_menu_window(&app);
+    if let Some(session) = state.radial_session.lock().ok().and_then(|mut g| g.take()) {
+        execute_radial_sector_session(&app, &state, session, sector);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_radial_menu(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    if let Ok(hook_guard) = state.mouse_hook.lock() {
+        if let Some(hook) = hook_guard.as_ref() {
+            hook.cancel_radial();
+        }
+    }
+    if let Ok(mut guard) = state.radial_session.lock() {
+        *guard = None;
+    }
+    hide_radial_menu_window(&app);
+}
+
+#[tauri::command]
 fn update_trigger_settings(
     app: AppHandle,
     request: UpdateTriggerSettingsRequest,
@@ -831,8 +1440,14 @@ fn update_trigger_settings(
         if let Some(ms) = request.long_right_click_ms {
             cfg.settings.long_right_click_ms = ms.clamp(120, 1500);
         }
+        if let Some(ref m) = request.long_right_click_mode {
+            cfg.settings.long_right_click_mode = m.trim().to_ascii_lowercase();
+        }
         if let Some(v) = request.middle_click_enabled {
             cfg.settings.middle_click_enabled = v;
+        }
+        if let Some(ref m) = request.middle_button_mode {
+            cfg.settings.middle_button_mode = m.trim().to_ascii_lowercase();
         }
         if let Some(v) = request.double_tap_ctrl_enabled {
             cfg.settings.double_tap_ctrl_enabled = v;
@@ -842,6 +1457,21 @@ fn update_trigger_settings(
         }
         if let Some(ref s) = request.side_button_trigger {
             cfg.settings.side_button_trigger = s.trim().to_ascii_lowercase();
+        }
+        if let Some(ref m) = request.side_button_mode {
+            cfg.settings.side_button_mode = m.trim().to_ascii_lowercase();
+        }
+        if let Some(ref l) = request.panel_layout {
+            cfg.settings.panel_layout = l.trim().to_ascii_lowercase();
+        }
+        if let Some(dz) = request.radial_deadzone_px {
+            cfg.settings.radial_deadzone_px = dz.clamp(12, 80);
+        }
+        if let Some(ht) = request.radial_hover_trigger_px {
+            cfg.settings.radial_hover_trigger_px = ht.clamp(32, 160);
+        }
+        if let Some(ref rc) = request.radial_context_mode {
+            cfg.settings.radial_context_mode = rc.trim().to_ascii_lowercase();
         }
     })
 }
@@ -1793,6 +2423,29 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let edit_actions =
         MenuItem::with_id(app, "edit_actions", "编辑 actions.yaml", true, None::<&str>)?;
 
+    let toggle_radial = CheckMenuItem::with_id(
+        app,
+        "toggle_radial_mode",
+        "🎯 8 方向轮盘盲操（关闭即切回老式面板触发）",
+        true,
+        !init_settings
+            .middle_button_mode
+            .eq_ignore_ascii_case("panel_only")
+            || !init_settings
+                .long_right_click_mode
+                .eq_ignore_ascii_case("panel"),
+        None::<&str>,
+    )?;
+    let toggle_compact_anchor = CheckMenuItem::with_id(
+        app,
+        "toggle_compact_anchor",
+        "⚡ 指针即首项·零距离紧凑面板（关闭即切回经典大面板）",
+        true,
+        !init_settings
+            .panel_layout
+            .eq_ignore_ascii_case("classic_full"),
+        None::<&str>,
+    )?;
     let toggle_long_right = CheckMenuItem::with_id(
         app,
         "toggle_long_right_click",
@@ -1888,6 +2541,8 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             &color_item,
             &edit_actions,
             &sep1,
+            &toggle_radial,
+            &toggle_compact_anchor,
             &toggle_long_right,
             &toggle_middle,
             &toggle_double_ctrl,
@@ -1909,6 +2564,8 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         *guard = Some(TrayToggleItems {
             long_right_click: toggle_long_right,
             middle_click: toggle_middle,
+            radial_enabled: toggle_radial,
+            compact_anchor_panel: toggle_compact_anchor,
             double_tap_ctrl: toggle_double_ctrl,
             auto_hide_blur: toggle_auto_hide,
             autostart: toggle_autostart,
@@ -1997,6 +2654,64 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 let state = app.state::<Arc<AppState>>();
                 let _ = ensure_default_actions_yaml(&state.actions_path);
                 let _ = platform::open_file_in_default_editor(&state.actions_path);
+            }
+            "toggle_radial_mode" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let res = mutate_and_persist_action_settings(app, &state, |cfg| {
+                    let currently_on = is_radial_enabled_in_settings(cfg);
+                    if currently_on {
+                        cfg.settings.middle_button_mode = "panel_only".into();
+                        cfg.settings.long_right_click_mode = "panel".into();
+                    } else {
+                        cfg.settings.middle_button_mode = "radial_or_panel".into();
+                        cfg.settings.long_right_click_mode = "radial_hover_exit".into();
+                    }
+                });
+                if let Ok(cfg) = res {
+                    let on = is_radial_enabled_in_settings(&cfg);
+                    let _ = app.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: if on {
+                                "已开启 8 方向轮盘盲操（中键一甩 / 长按右键松开轻滑）".into()
+                            } else {
+                                "已切回经典中键 / 长按右键直接弹出面板方式".into()
+                            },
+                        },
+                    );
+                }
+            }
+            "toggle_compact_anchor" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let res = mutate_and_persist_action_settings(app, &state, |cfg| {
+                    if cfg
+                        .settings
+                        .panel_layout
+                        .eq_ignore_ascii_case("classic_full")
+                    {
+                        cfg.settings.panel_layout = "compact_cursor_anchor".into();
+                    } else {
+                        cfg.settings.panel_layout = "classic_full".into();
+                    }
+                });
+                if let Ok(cfg) = res {
+                    let compact = !cfg
+                        .settings
+                        .panel_layout
+                        .eq_ignore_ascii_case("classic_full");
+                    let _ = app.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: if compact {
+                                "已开启「指针即首项」零距离紧凑面板（0px 位移）".into()
+                            } else {
+                                "已切回 v0.1.4 经典完整大面板样式".into()
+                            },
+                        },
+                    );
+                }
             }
             "toggle_long_right_click" => {
                 let state = Arc::clone(&app.state::<Arc<AppState>>());
@@ -2335,6 +3050,7 @@ pub fn run() {
             CursorPos::default(),
         )),
         foreground_hwnd: Mutex::new(None),
+        radial_session: Mutex::new(None),
         bridge_status: RwLock::new(BridgeStatusSummary {
             connected: false,
             port: None,
@@ -2473,6 +3189,17 @@ pub fn run() {
                     }
                     _ => {}
                 }
+            } else if label == RADIAL_MENU_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let state = window.app_handle().state::<Arc<AppState>>();
+                    if let Ok(hook_guard) = state.mouse_hook.lock() {
+                        if let Some(hook) = hook_guard.as_ref() {
+                            hook.cancel_radial();
+                        }
+                    }
+                    hide_radial_menu_window(window.app_handle());
+                }
             } else if matches!(label, SNIP_OVERLAY_LABEL | EYEDROPPER_OVERLAY_LABEL) {
                 if let WindowEvent::Destroyed = event {
                     set_hook_overlay_active(window.app_handle(), false);
@@ -2503,6 +3230,10 @@ pub fn run() {
                 .unwrap_or_default();
             let app_for_hook = app.handle().clone();
             let state_for_hook = Arc::clone(&app_state_for_setup);
+            let app_for_radial = app.handle().clone();
+            let state_for_radial = Arc::clone(&app_state_for_setup);
+            let app_for_rmove = app.handle().clone();
+            let state_for_rmove = Arc::clone(&app_state_for_setup);
             let state_for_coexist = Arc::clone(&app_state_for_setup);
             match platform::start_mouse_hook(
                 hook_cfg,
@@ -2531,6 +3262,12 @@ pub fn run() {
                         captured.payload,
                         captured.foreground_hwnd,
                     );
+                },
+                move |radial_ev| {
+                    handle_radial_hook_event(&app_for_radial, &state_for_radial, radial_ev);
+                },
+                move |dx, dy, sector| {
+                    emit_radial_move_update(&app_for_rmove, &state_for_rmove, dx, dy, sector);
                 },
                 move || {
                     state_for_coexist.mark_coexist_right_up();
@@ -2711,6 +3448,9 @@ pub fn run() {
             execute_panel_action,
             hide_panel_and_restore_focus,
             set_panel_pinned,
+            resize_super_panel_mode,
+            commit_radial_sector,
+            cancel_radial_menu,
             update_trigger_settings,
             create_start_menu_shortcut_cmd,
             set_autostart_enabled_cmd,

@@ -35,9 +35,16 @@ const PREVIEW_ACTIONS_CONFIG: ActionsConfig = {
     longRightClickEnabled: true,
     longRightClickMs: 260,
     longRightClickMoveTolerancePx: 8,
+    longRightClickMode: "radial_hover_exit",
     middleClickEnabled: true,
+    middleButtonMode: "radial_or_panel",
     doubleTapCtrlEnabled: false,
     sideButtonTrigger: "none",
+    sideButtonMode: "radial",
+    panelLayout: "compact_cursor_anchor",
+    radialDeadzonePx: 26,
+    radialHoverTriggerPx: 58,
+    radialContextMode: "hybrid_anchored",
     autoHideOnBlur: true,
     clipboardHotkey: "Alt+Q",
     clipboardAutoPasteWindowSec: 3,
@@ -270,7 +277,11 @@ export function App({ api: injectedApi }: AppProps) {
 
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
-  const [appVersion, setAppVersion] = useState("0.1.4");
+  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [compactMode, setCompactMode] = useState(false);
+  const [reverseOrder, setReverseOrder] = useState(false);
+  const suppressWheelUntilRef = useRef<number>(0);
+  const compactRootRef = useRef<HTMLDivElement>(null);
   const [panelPinned, setPanelPinned] = useState(false);
   const [ahkDetected, setAhkDetected] = useState(false);
   const [ahkElevatedAboveSelf, setAhkElevatedAboveSelf] = useState(false);
@@ -306,6 +317,34 @@ export function App({ api: injectedApi }: AppProps) {
     }
   }, [settings.theme]);
 
+  const openSubpanelExpanded = useCallback(
+    (next: ActiveSubpanel | null) => {
+      if (next && compactMode) {
+        setCompactMode(false);
+        setReverseOrder(false);
+        void api.resizeSuperPanelMode(true).catch(() => {});
+      }
+      setSubpanel(next);
+    },
+    [api, compactMode],
+  );
+
+  const expandToFullPanel = useCallback(
+    (initialChar?: string) => {
+      if (compactMode) {
+        setCompactMode(false);
+        setReverseOrder(false);
+        void api.resizeSuperPanelMode(true).catch(() => {});
+      }
+      if (initialChar) {
+        setQuery(initialChar);
+        setSelectedIndex(0);
+      }
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    },
+    [api, compactMode],
+  );
+
   const applyExecutionResult = useCallback(
     (
       action: ActionItem | null,
@@ -320,7 +359,7 @@ export function App({ api: injectedApi }: AppProps) {
           }
           break;
         case "url_length_exceeded":
-          setSubpanel({
+          openSubpanelExpanded({
             kind: "longtext",
             actionId: res.actionId,
             actionName: res.actionName,
@@ -329,7 +368,7 @@ export function App({ api: injectedApi }: AppProps) {
           });
           break;
         case "bu_er_guo_results":
-          setSubpanel({
+          openSubpanelExpanded({
             kind: "buerguo",
             query: res.query,
             hits: res.hits,
@@ -338,16 +377,16 @@ export function App({ api: injectedApi }: AppProps) {
           });
           break;
         case "ocr_result":
-          setSubpanel({ kind: "ocr", result: res.result });
+          openSubpanelExpanded({ kind: "ocr", result: res.result });
           break;
         case "qr_result":
-          setSubpanel({ kind: "qr", result: res.result });
+          openSubpanelExpanded({ kind: "qr", result: res.result });
           break;
         case "open_vlm_bubble":
-          setSubpanel({ kind: "vlm", data: res });
+          openSubpanelExpanded({ kind: "vlm", data: res });
           break;
         case "file_process_panel":
-          setSubpanel({ kind: "file_process", data: res });
+          openSubpanelExpanded({ kind: "file_process", data: res });
           break;
         case "launch_overlay":
           showToast(true, res.message);
@@ -365,7 +404,7 @@ export function App({ api: injectedApi }: AppProps) {
           break;
       }
     },
-    [api, showToast],
+    [api, openSubpanelExpanded, showToast],
   );
 
   // Bootstrap + subscribe to Tauri backend push events
@@ -383,7 +422,7 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
-          setAppVersion(boot.appVersion ?? "0.1.4");
+          setAppVersion(boot.appVersion ?? "0.2.0");
           setAhkDetected(Boolean(boot.ahkDetected));
           setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
           setIsElevated(Boolean(boot.isElevated));
@@ -397,13 +436,26 @@ export function App({ api: injectedApi }: AppProps) {
       }
 
       const subs = await Promise.all([
+        api.onPanelLayout((layout) => {
+          setCompactMode(Boolean(layout.compact));
+          setReverseOrder(Boolean(layout.reverseOrder));
+          if (layout.suppressWheelMs > 0) {
+            suppressWheelUntilRef.current = performance.now() + layout.suppressWheelMs;
+          }
+        }),
         api.onContextUpdated((payload) => {
           setContext(payload);
           setQuery("");
           setActiveTab("all");
           setSelectedIndex(0);
           setSubpanel(null);
-          window.setTimeout(() => inputRef.current?.focus(), 0);
+          window.setTimeout(() => {
+            if (inputRef.current) {
+              inputRef.current.focus();
+            } else {
+              compactRootRef.current?.focus();
+            }
+          }, 0);
         }),
         api.onActionsUpdated((cfg) => {
           setActionsConfig(cfg);
@@ -608,23 +660,66 @@ export function App({ api: injectedApi }: AppProps) {
         return;
       }
 
+      const compactItems = compactMode ? funnel.flatItems.slice(0, 6) : funnel.flatItems;
+
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setSelectedIndex((prev) =>
-          funnel.flatItems.length === 0 ? 0 : (prev + 1) % funnel.flatItems.length,
-        );
+        setSelectedIndex((prev) => {
+          if (compactItems.length === 0) return 0;
+          const step = compactMode && reverseOrder ? -1 : 1;
+          return (prev + step + compactItems.length) % compactItems.length;
+        });
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        setSelectedIndex((prev) =>
-          funnel.flatItems.length === 0
-            ? 0
-            : (prev - 1 + funnel.flatItems.length) % funnel.flatItems.length,
-        );
+        setSelectedIndex((prev) => {
+          if (compactItems.length === 0) return 0;
+          const step = compactMode && reverseOrder ? 1 : -1;
+          return (prev + step + compactItems.length) % compactItems.length;
+        });
       } else if (e.key === "Enter") {
         e.preventDefault();
         executeSelected();
+      } else if (
+        query.trim() === "" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key === " "
+      ) {
+        // Left-hand instant confirm when search box is empty!
+        e.preventDefault();
+        executeSelected();
+      } else if (
+        query.trim() === "" &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        /^[1-6]$/.test(e.key)
+      ) {
+        // Left-hand 1..6 instant execute top recommended actions!
+        const idx = Number(e.key) - 1;
+        const target = compactItems[idx];
+        if (target) {
+          e.preventDefault();
+          void runAction(target);
+        }
+      } else if (
+        compactMode &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.length === 1 &&
+        e.key !== " "
+      ) {
+        // Typing any character in compact mode seamlessly expands into full search!
+        e.preventDefault();
+        expandToFullPanel(e.key);
       } else if (e.key === "Tab") {
         e.preventDefault();
+        if (compactMode) {
+          expandToFullPanel();
+          return;
+        }
         const curIdx = TABS.findIndex((t) => t.id === activeTab);
         const nextIdx = e.shiftKey
           ? (curIdx - 1 + TABS.length) % TABS.length
@@ -633,7 +728,20 @@ export function App({ api: injectedApi }: AppProps) {
         setSelectedIndex(0);
       }
     },
-    [activeTab, api, executeSelected, funnel.flatItems.length, handleTogglePin, runActionById, subpanel],
+    [
+      activeTab,
+      api,
+      compactMode,
+      executeSelected,
+      expandToFullPanel,
+      funnel.flatItems,
+      handleTogglePin,
+      query,
+      reverseOrder,
+      runAction,
+      runActionById,
+      subpanel,
+    ],
   );
 
   const handleProbeBridge = async () => {
@@ -681,8 +789,126 @@ export function App({ api: injectedApi }: AppProps) {
   const showElevatedAhkHint =
     ahkElevatedAboveSelf && !isElevated && !ahkTipDismissed;
 
+  const isCompactView = compactMode && !subpanel && query.trim() === "";
+  const compactItems = useMemo(() => funnel.flatItems.slice(0, 6), [funnel.flatItems]);
+
+  const handleCompactWheel = useCallback(
+    (e: React.WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      // Suppress stray AHK right-drag-scroll wheel ticks right after LongRightClick!
+      if (performance.now() < suppressWheelUntilRef.current) {
+        return;
+      }
+      if (compactItems.length === 0) return;
+      const visualStep = e.deltaY > 0 ? 1 : -1;
+      const logicalStep = reverseOrder ? -visualStep : visualStep;
+      setSelectedIndex(
+        (prev) => (prev + logicalStep + compactItems.length) % compactItems.length,
+      );
+    },
+    [compactItems.length, reverseOrder],
+  );
+
+  const compactContextLabel = useMemo(() => {
+    if (context.kind === "url") return "链接 URL";
+    if (context.kind === "text" && context.text) {
+      const len = Array.from(context.text).length;
+      return `选中 ${len} 字`;
+    }
+    if (context.kind === "files" && context.files?.length) {
+      return `${context.files.length} 个文件`;
+    }
+    if (context.kind === "image") return "图像";
+    return "快捷动作";
+  }, [context]);
+
+  if (isCompactView) {
+    const orderedIndices = compactItems.map((_, i) => i);
+    if (reverseOrder) orderedIndices.reverse();
+
+    const utilityBar = (
+      <div
+        className={`compact-utility-bar ${reverseOrder ? "is-top" : "is-bottom"}`}
+        data-testid="compact-utility-bar"
+      >
+        <span className="compact-ctx-chip" title="滚轮切换 · 原地左键/Space/1-6 秒发 · 打字展开全量">
+          {compactContextLabel}
+        </span>
+        <span className="compact-hint-text">滚轮切项 · Space/1-6</span>
+        <div className="compact-util-btns">
+          <button
+            type="button"
+            className="compact-util-btn"
+            data-testid="compact-expand-btn"
+            onClick={() => expandToFullPanel()}
+          >
+            🔍 全量
+          </button>
+          <button
+            type="button"
+            className="compact-util-btn"
+            data-testid="compact-setup-btn"
+            onClick={() => openSubpanelExpanded({ kind: "setup_update" })}
+          >
+            ⚙ 设置
+          </button>
+        </div>
+      </div>
+    );
+
+    return (
+      <main
+        ref={compactRootRef}
+        tabIndex={0}
+        className={`super-panel compact-super-panel ${reverseOrder ? "is-reversed" : ""}`}
+        data-testid="compact-super-panel"
+        data-reversed={reverseOrder ? "true" : "false"}
+        onKeyDown={handleKeyDown}
+        onWheel={handleCompactWheel}
+      >
+        {reverseOrder && utilityBar}
+        <div className="compact-action-list" role="listbox" aria-label="零距离快捷动作">
+          {orderedIndices.map((idx) => {
+            const action = compactItems[idx];
+            const isSel = idx === selectedIndex;
+            return (
+              <button
+                key={action.id}
+                type="button"
+                role="option"
+                aria-selected={isSel}
+                data-testid={`compact-row-${idx}`}
+                className={`compact-action-row ${isSel ? "is-selected" : ""}`}
+                onMouseEnter={() => setSelectedIndex(idx)}
+                onClick={() => void runAction(action)}
+              >
+                <span className="compact-num-badge">{idx + 1}</span>
+                <span className="compact-action-name">{action.name}</span>
+                <span className="compact-action-right">
+                  {action.prefix && <span className="compact-prefix">{action.prefix}</span>}
+                  {isSel && <span className="compact-fire-hint">Space / 点击</span>}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {!reverseOrder && utilityBar}
+      </main>
+    );
+  }
+
   return (
-    <main className="super-panel" onKeyDown={handleKeyDown}>
+    <main
+      className="super-panel"
+      onKeyDown={handleKeyDown}
+      onWheel={(e) => {
+        if (performance.now() < suppressWheelUntilRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    >
       <ContextBanner
         context={context}
         pinned={panelPinned}
@@ -957,7 +1183,7 @@ export function App({ api: injectedApi }: AppProps) {
         hasUpdate={Boolean(latestUpdate?.hasUpdate)}
         onProbeBridge={handleProbeBridge}
         onOpenSetupUpdate={() =>
-          setSubpanel((prev) => (prev?.kind === "setup_update" ? null : { kind: "setup_update" }))
+          openSubpanelExpanded(subpanel?.kind === "setup_update" ? null : { kind: "setup_update" })
         }
         onOpenActionsYaml={() => void api.openActionsYaml()}
         onToggleContextMenu={handleToggleContextMenu}

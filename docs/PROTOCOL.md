@@ -82,12 +82,26 @@ settings:
   longRightClickMs: 260
   longRightClickMoveTolerancePx: 8
   middleClickEnabled: true
-  doubleTapCtrlEnabled: true
+  doubleTapCtrlEnabled: false # 默认关闭（微信输入法等默认单按 Ctrl 切中英文易误触）
   sideButtonTrigger: "none"   # "none" | "xbutton1" | "xbutton2"
   autoHideOnBlur: true
   clipboardHotkey: "Alt+Q"
   clipboardAutoPasteWindowSec: 5
   urlMaxEncodedChars: 1800
+  # v0.2.0 极速交互字段（可选，缺省按以下推荐默认值回填，完全兼容 v0.1.x 配置）
+  longRightClickMode: "radial_hover_exit"  # "radial_hover_exit" | "panel"
+  middleButtonMode: "radial_or_panel"      # "radial_or_panel" | "panel_only" | "radial_only"
+  sideButtonMode: "radial"                 # "radial" | "panel"
+  panelLayout: "compact_cursor_anchor"     # "compact_cursor_anchor" | "classic_full"
+  radialDeadzonePx: 26                     # 10..120，中心死区半径（逻辑 px）
+  radialHoverTriggerPx: 58                 # 24..220（且须 > radialDeadzonePx），轻滑越环自动触发半径
+  radialContextMode: "hybrid_anchored"     # "hybrid_anchored" | "fixed_global" | "full_context_profiles"
+  radialSlots:                             # 可选：自定义 8 方向动作 ID（按 ↑↗→↘↓↙←↖ 顺时针 8 槽）
+    global: []                             # 可省略；"__open_full_panel__" 表示展开全量搜索面板
+    text: []
+    image: []
+    files: []
+    empty: []
 actions:
   - id: google-ai-search
     name: "Google AI 搜索"
@@ -106,7 +120,13 @@ actions:
 
 > **动作项可选扩展字段（双端无损往返）**：`description`、`prefix`、`aliases`（字符串数组）、`icon`、`enabled`（默认 `true`）、`template`（`kind: url` 必填）、`templates`（`kind: url_multi` 必填）、`longTextFallback`、`systemAction`（`kind: win_system` 必填）、`commandId`（`kind: obsidian_cockpit` 必填）、`prompt`（`kind: vlm_ask` 默认提示词）、`extensionSlot`（`kind: file_process` 未来模态扩展槽）。
 > **URL 模板占位符**：`{{encoded_text}}`（严格 `encodeURIComponent`）、`{{encoded_url}}`、`{{url}}`，原始文本同时兼容 `{{text}}` 与 `{{raw_text}}`。
-> **设置数值校验区间**：`longRightClickMs` `80..3000`、`longRightClickMoveTolerancePx` `0..200`、`clipboardAutoPasteWindowSec` `0..60`、`urlMaxEncodedChars` `64..32000`；`actions` 列表不可为空。
+> **设置数值校验区间**：`longRightClickMs` `80..3000`、`longRightClickMoveTolerancePx` `0..200`、`clipboardAutoPasteWindowSec` `0..60`、`urlMaxEncodedChars` `64..32000`、`radialDeadzonePx` `10..120`、`radialHoverTriggerPx` `24..220`（且 `radialHoverTriggerPx > radialDeadzonePx`）；`actions` 列表不可为空。
+> **v0.2.0 交互枚举校验**：
+> - `longRightClickMode`: `"radial_hover_exit"`（默认，长按右键满阈值弹 8 方向轮盘，松开右键后轻滑越环免点触发，同步双层抑制 AHK 残留滚轮）| `"panel"`（v0.1.4 经典直接弹面板）
+> - `middleButtonMode`: `"radial_or_panel"`（默认，按住甩动 ≥ 死区 0ms 盲操触发，原地短按弹面板）| `"panel_only"` | `"radial_only"`
+> - `sideButtonMode`: `"radial"` | `"panel"`
+> - `panelLayout`: `"compact_cursor_anchor"`（默认，指针即首项 0px 位移紧凑面板，近底边自动翻转且列表倒序）| `"classic_full"`（经典 620×540 大面板）
+> - `radialContextMode`: `"hybrid_anchored"`（默认，`↖` 固定为 `__open_full_panel__`，其余 7 方位按上下文自适应）| `"fixed_global"` | `"full_context_profiles"`
 
 ### 3.1 支持的 `kind` 枚举
 

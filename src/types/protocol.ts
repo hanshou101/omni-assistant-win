@@ -99,13 +99,62 @@ export type ActionKind =
   | "obsidian_archive"
   | "obsidian_cockpit";
 
+export type RadialInteractionMode =
+  | "hold_flick_release"
+  | "hover_exit_waiting_release"
+  | "hover_exit_active";
+
+export interface RadialSlotItem {
+  index: number;
+  dir: string;
+  actionId: string;
+  label: string;
+  subtitle: string;
+  icon: string;
+  isOpenPanel: boolean;
+}
+
+export interface RadialOpenPayload {
+  mode: RadialInteractionMode;
+  slots: RadialSlotItem[];
+  contextLabel: string;
+  deadzonePx: number;
+  hoverTriggerPx: number;
+  windowSize: number;
+  theme: "system" | "light" | "dark" | string;
+}
+
+export interface RadialMovePayload {
+  dx: number;
+  dy: number;
+  sector: number | null;
+}
+
+export interface RadialModePayload {
+  mode: RadialInteractionMode;
+}
+
+export interface PanelLayoutPayload {
+  compact: boolean;
+  reverseOrder: boolean;
+  suppressWheelMs: number;
+}
+
 export interface ActionSettings {
   longRightClickEnabled?: boolean;
   longRightClickMs: number;
   longRightClickMoveTolerancePx: number;
+  longRightClickMode?: "radial_hover_exit" | "panel" | string;
   middleClickEnabled: boolean;
+  middleButtonMode?: "radial_or_panel" | "panel_only" | "radial_only" | string;
   doubleTapCtrlEnabled?: boolean;
   sideButtonTrigger?: "none" | "xbutton1" | "xbutton2" | string;
+  sideButtonMode?: "radial" | "panel" | string;
+  panelLayout?: "compact_cursor_anchor" | "classic_full" | string;
+  radialDeadzonePx?: number;
+  radialHoverTriggerPx?: number;
+  radialContextMode?: "hybrid_anchored" | "fixed_global" | "full_context_profiles" | string;
+  radialSlots?: Record<string, string[]>;
   autoHideOnBlur?: boolean;
   clipboardHotkey: string;
   clipboardAutoPasteWindowSec: number;
@@ -115,10 +164,17 @@ export interface ActionSettings {
 export interface UpdateTriggerSettingsRequest {
   longRightClickEnabled?: boolean;
   longRightClickMs?: number;
+  longRightClickMode?: string;
   middleClickEnabled?: boolean;
+  middleButtonMode?: string;
   doubleTapCtrlEnabled?: boolean;
   autoHideOnBlur?: boolean;
   sideButtonTrigger?: string;
+  sideButtonMode?: string;
+  panelLayout?: string;
+  radialDeadzonePx?: number;
+  radialHoverTriggerPx?: number;
+  radialContextMode?: string;
 }
 
 export interface ActionItem {

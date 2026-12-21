@@ -17,10 +17,14 @@ import type {
   MultimodalFileInspect,
   ObsidianVaultInfo,
   OcrResultPayload,
+  PanelLayoutPayload,
   PinImagePayload,
   PixelMagnifierPatch,
   PluginSyncResult,
   QrScanResult,
+  RadialModePayload,
+  RadialMovePayload,
+  RadialOpenPayload,
   ScreenRect,
   SnipSessionSnapshot,
   StandaloneVlmConfig,
@@ -35,6 +39,11 @@ import type {
 } from "../types/protocol";
 
 export const EVENT_CONTEXT_UPDATED = "omni://context-updated";
+export const EVENT_PANEL_LAYOUT = "omni://panel-layout";
+export const EVENT_RADIAL_OPEN = "omni://radial-open";
+export const EVENT_RADIAL_MOVE = "omni://radial-move";
+export const EVENT_RADIAL_MODE = "omni://radial-mode";
+export const EVENT_RADIAL_CLOSE = "omni://radial-close";
 export const EVENT_ACTIONS_UPDATED = "omni://actions-updated";
 export const EVENT_ACTIONS_ERROR = "omni://actions-error";
 export const EVENT_BRIDGE_UPDATED = "omni://bridge-updated";
@@ -54,6 +63,9 @@ export interface OmniBridgeApi {
   executePanelAction(request: ExecuteActionRequest): Promise<ActionExecutionResult>;
   hidePanelAndRestoreFocus(): Promise<void>;
   setPanelPinned(pinned: boolean): Promise<boolean>;
+  resizeSuperPanelMode(expanded: boolean): Promise<void>;
+  commitRadialSector(sector: number): Promise<void>;
+  cancelRadialMenu(): Promise<void>;
   updateTriggerSettings(request: UpdateTriggerSettingsRequest): Promise<ActionsConfig>;
   createStartMenuShortcut(): Promise<string>;
   setAutostartEnabled(enabled: boolean): Promise<boolean>;
@@ -102,6 +114,11 @@ export interface OmniBridgeApi {
 
   // Backend push events
   onContextUpdated(cb: (payload: ContextPayload) => void): Promise<UnlistenFn>;
+  onPanelLayout(cb: (layout: PanelLayoutPayload) => void): Promise<UnlistenFn>;
+  onRadialOpen(cb: (payload: RadialOpenPayload) => void): Promise<UnlistenFn>;
+  onRadialMove(cb: (payload: RadialMovePayload) => void): Promise<UnlistenFn>;
+  onRadialMode(cb: (payload: RadialModePayload) => void): Promise<UnlistenFn>;
+  onRadialClose(cb: () => void): Promise<UnlistenFn>;
   onActionsUpdated(cb: (config: ActionsConfig) => void): Promise<UnlistenFn>;
   onActionsError(cb: (message: string) => void): Promise<UnlistenFn>;
   onBridgeUpdated(cb: (status: BridgeStatusSummary) => void): Promise<UnlistenFn>;
@@ -122,6 +139,9 @@ export function createTauriBridgeApi(): OmniBridgeApi {
       invoke<ActionExecutionResult>("execute_panel_action", { request }),
     hidePanelAndRestoreFocus: () => invoke<void>("hide_panel_and_restore_focus"),
     setPanelPinned: (pinned) => invoke<boolean>("set_panel_pinned", { pinned }),
+    resizeSuperPanelMode: (expanded) => invoke<void>("resize_super_panel_mode", { expanded }),
+    commitRadialSector: (sector) => invoke<void>("commit_radial_sector", { sector }),
+    cancelRadialMenu: () => invoke<void>("cancel_radial_menu"),
     updateTriggerSettings: (request) =>
       invoke<ActionsConfig>("update_trigger_settings", { request }),
     createStartMenuShortcut: () => invoke<string>("create_start_menu_shortcut_cmd"),
@@ -191,6 +211,26 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onContextUpdated: (cb) =>
       isTauriRuntime()
         ? listen<ContextPayload>(EVENT_CONTEXT_UPDATED, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onPanelLayout: (cb) =>
+      isTauriRuntime()
+        ? listen<PanelLayoutPayload>(EVENT_PANEL_LAYOUT, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onRadialOpen: (cb) =>
+      isTauriRuntime()
+        ? listen<RadialOpenPayload>(EVENT_RADIAL_OPEN, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onRadialMove: (cb) =>
+      isTauriRuntime()
+        ? listen<RadialMovePayload>(EVENT_RADIAL_MOVE, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onRadialMode: (cb) =>
+      isTauriRuntime()
+        ? listen<RadialModePayload>(EVENT_RADIAL_MODE, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onRadialClose: (cb) =>
+      isTauriRuntime()
+        ? listen<boolean>(EVENT_RADIAL_CLOSE, () => cb())
         : Promise.resolve(noopUnlisten),
     onActionsUpdated: (cb) =>
       isTauriRuntime()
