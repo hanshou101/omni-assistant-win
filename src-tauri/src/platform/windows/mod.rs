@@ -63,8 +63,8 @@ pub fn capture_context_for_trigger(
     }
 
     // Layer 3: Terminal SIGINT protection gate BEFORE any simulated Ctrl+C
-    let exe_name = fg_app.as_ref().map(|a| a.exe.as_str()).unwrap_or("");
-    if !can_simulate_ctrl_c(exe_name, extra_terminal_blacklist) {
+    let exe_name = fg_app.as_ref().map(|a| a.exe.clone()).unwrap_or_default();
+    if !can_simulate_ctrl_c(&exe_name, extra_terminal_blacklist) {
         let mut payload = match clipboard::read_clipboard_unicode_text() {
             Some(existing) if !existing.trim().is_empty() => {
                 ContextPayload::from_text(trigger, cursor, existing)
