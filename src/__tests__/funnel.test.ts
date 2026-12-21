@@ -177,4 +177,27 @@ describe("3-tier funnel & prefix dispatch", () => {
     const search = buildActionFunnel(withDisabled, "text", "已停用");
     expect(search.flatItems.some((a) => a.id === "disabled-item")).toBe(false);
   });
+
+  it("ranks image-specialized actions ahead of broad catch-all legacy actions in image context", () => {
+    const legacyWithTopmost: ActionsConfig = {
+      ...SAMPLE_CONFIG,
+      actions: [
+        {
+          id: "win-toggle-topmost",
+          name: "置顶 / 取消置顶当前窗口",
+          prefix: "top",
+          icon: "pin",
+          layer: "L1",
+          pinToSuperPanel: true,
+          contexts: ["empty", "window", "text", "url", "files", "image"],
+          kind: "win_system",
+          systemAction: "toggle_topmost",
+        },
+        ...SAMPLE_CONFIG.actions,
+      ],
+    };
+    const funnel = buildActionFunnel(legacyWithTopmost, "image", "");
+    expect(funnel.flatItems[0].id).toBe("ocr-local-slot");
+    expect(funnel.flatItems[funnel.flatItems.length - 1].id).toBe("win-toggle-topmost");
+  });
 });

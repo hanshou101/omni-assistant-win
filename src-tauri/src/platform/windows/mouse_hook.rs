@@ -167,6 +167,7 @@ struct HookThreadState {
     ctrl_machine: DoubleTapCtrlMachine,
     shared_cfg: Arc<SharedHookConfig>,
     own_ui: Arc<SharedOwnUiGuard>,
+    ahk_detected: Arc<AtomicBool>,
     trigger_tx: mpsc::SyncSender<TriggerActivation>,
     on_coexist_right_up: Arc<dyn Fn() + Send + Sync>,
     start_instant: Instant,
@@ -182,6 +183,9 @@ impl HookThreadState {
         let cfg = self.shared_cfg.load();
         self.machine.update_config(cfg);
         self.ctrl_machine.set_enabled(cfg.double_tap_ctrl_enabled);
+        if self.ahk_detected.load(Ordering::Relaxed) {
+            self.machine.set_external_rbutton_hint(true);
+        }
     }
 
     fn apply_timer_actions(&mut self, arm_ms: Option<u64>, cancel: bool) {
@@ -234,6 +238,7 @@ pub struct WinMouseHook {
     shared_cfg: Arc<SharedHookConfig>,
     own_ui: Arc<SharedOwnUiGuard>,
     raw_input_active: Arc<AtomicBool>,
+    ahk_watcher_stop: Arc<AtomicBool>,
 }
 
 impl WinMouseHook {
@@ -250,8 +255,28 @@ impl WinMouseHook {
         let own_ui = Arc::new(SharedOwnUiGuard::new());
         let thread_id = Arc::new(AtomicU32::new(0));
         let raw_input_active = Arc::new(AtomicBool::new(false));
+        let ahk_detected = Arc::new(AtomicBool::new(foreground::is_autohotkey_running()));
+        let ahk_watcher_stop = Arc::new(AtomicBool::new(false));
         let (trigger_tx, trigger_rx) = mpsc::sync_channel::<TriggerActivation>(16);
         let on_coexist_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(on_coexist_right_up);
+
+        // Lightweight background AHK observer (every 5s) so coexistence activates immediately even
+        // when AutoHotkey starts AFTER OmniAssistant — zero Win32 calls inside WH_MOUSE_LL!
+        let ahk_flag_bg = Arc::clone(&ahk_detected);
+        let ahk_stop_bg = Arc::clone(&ahk_watcher_stop);
+        let _ = std::thread::Builder::new()
+            .name("omni-ahk-observer".to_string())
+            .spawn(move || {
+                while !ahk_stop_bg.load(Ordering::Relaxed) {
+                    ahk_flag_bg.store(foreground::is_autohotkey_running(), Ordering::Relaxed);
+                    for _ in 0..25 {
+                        if ahk_stop_bg.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                }
+            });
 
         // Separate worker thread runs heavy UIA/COM/Clipboard probes — NEVER inside WH_MOUSE_LL!
         std::thread::Builder::new()
@@ -268,6 +293,7 @@ impl WinMouseHook {
         let own_ui_clone = Arc::clone(&own_ui);
         let tid_clone = Arc::clone(&thread_id);
         let raw_active_clone = Arc::clone(&raw_input_active);
+        let ahk_clone = Arc::clone(&ahk_detected);
 
         std::thread::Builder::new()
             .name("omni-mouse-hook".to_string())
@@ -277,7 +303,7 @@ impl WinMouseHook {
 
                 let init_cfg = cfg_clone.load();
                 let mut machine = MouseGestureMachine::new(init_cfg);
-                if foreground::is_autohotkey_running() {
+                if ahk_clone.load(Ordering::Relaxed) {
                     machine.set_external_rbutton_hint(true);
                 }
 
@@ -288,6 +314,7 @@ impl WinMouseHook {
                         ctrl_machine: DoubleTapCtrlMachine::new(init_cfg.double_tap_ctrl_enabled),
                         shared_cfg: cfg_clone,
                         own_ui: own_ui_clone,
+                        ahk_detected: ahk_clone,
                         trigger_tx,
                         on_coexist_right_up: on_coexist_arc,
                         start_instant: Instant::now(),
@@ -389,6 +416,7 @@ impl WinMouseHook {
             shared_cfg,
             own_ui,
             raw_input_active,
+            ahk_watcher_stop,
         })
     }
 
@@ -411,6 +439,7 @@ impl WinMouseHook {
 
 impl Drop for WinMouseHook {
     fn drop(&mut self) {
+        self.ahk_watcher_stop.store(true, Ordering::SeqCst);
         let tid = self.thread_id.load(Ordering::SeqCst);
         if tid != 0 {
             unsafe {

@@ -13,9 +13,15 @@ interface StatusBarProps {
 }
 
 const THEME_LABELS: Record<LocalSettings["theme"], string> = {
-  system: "主题: 跟随",
-  light: "主题: 浅色",
-  dark: "主题: 深色",
+  system: "跟随",
+  light: "浅色",
+  dark: "深色",
+};
+
+const THEME_TITLES: Record<LocalSettings["theme"], string> = {
+  system: "主题: 跟随系统（点击切换）",
+  light: "主题: 浅色（点击切换）",
+  dark: "主题: 深色（点击切换）",
 };
 
 export function StatusBar({
@@ -29,18 +35,24 @@ export function StatusBar({
   onToggleContextMenu,
   onCycleTheme,
 }: StatusBarProps) {
+  const bridgeFullLabel = bridgeStatus.connected
+    ? `Obsidian 已连接${bridgeStatus.vaultName ? ` · ${bridgeStatus.vaultName}` : ""}`
+    : "独立 L1 模式 · 重试桥接";
+
   return (
     <footer className="status-bar" data-testid="status-bar">
       <button
         type="button"
         className={`bridge-pill ${bridgeStatus.connected ? "is-online" : "is-offline"}`}
         onClick={onProbeBridge}
-        title={bridgeStatus.message ?? "点击重新探测 Obsidian 本地桥接"}
+        title={
+          bridgeStatus.connected
+            ? `${bridgeFullLabel}${bridgeStatus.message ? ` (${bridgeStatus.message})` : ""}`
+            : (bridgeStatus.message ?? "点击重新探测 Obsidian 本地桥接")
+        }
       >
         <span className="status-dot" aria-hidden="true" />
-        {bridgeStatus.connected
-          ? `Obsidian 已连接${bridgeStatus.vaultName ? ` · ${bridgeStatus.vaultName}` : ""}`
-          : "独立 L1 模式 · 重试桥接"}
+        <span className="bridge-pill-text">{bridgeFullLabel}</span>
       </button>
 
       <div className="status-tools">
@@ -73,12 +85,14 @@ export function StatusBar({
         >
           actions.yaml
         </button>
-        <button type="button" className="status-btn" onClick={onCycleTheme}>
+        <button
+          type="button"
+          className="status-btn"
+          onClick={onCycleTheme}
+          title={THEME_TITLES[theme]}
+        >
           {THEME_LABELS[theme]}
         </button>
-        <span className="kbd-hints" aria-hidden="true">
-          ↑↓ · Enter · Tab · Esc
-        </span>
       </div>
     </footer>
   );

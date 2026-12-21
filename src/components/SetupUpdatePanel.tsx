@@ -301,8 +301,8 @@ export function SetupUpdatePanel({
                 onClick={() => setVaultPathInput(v.path)}
                 title={v.path}
               >
-                <strong>{v.name}</strong>
-                <span>
+                <strong className="vault-chip-name">{v.name}</strong>
+                <span className="vault-chip-meta">
                   {v.pluginInstalled
                     ? `v${v.pluginVersion ?? "?"}${v.pluginEnabled ? " · 已启用" : " · 未启用"}`
                     : "未装插件"}
@@ -423,6 +423,24 @@ export function SetupUpdatePanel({
             />
             <span>长按右键唤起（≥{s.longRightClickMs}ms 原地不动，免改脚本兼容 AHK）</span>
           </label>
+          <div className="setup-inline-ms">
+            <span>长按判定时长：</span>
+            {[220, 260, 340, 450].map((ms) => (
+              <button
+                key={ms}
+                type="button"
+                className={`preset-chip ${s.longRightClickMs === ms ? "is-active-chip" : ""}`}
+                onClick={() =>
+                  void handleTriggerToggle(
+                    { longRightClickMs: ms },
+                    `已将长按右键判定时长设为 ${ms}ms`,
+                  )
+                }
+              >
+                {ms}ms
+              </button>
+            ))}
+          </div>
           <label className="setup-check">
             <input
               type="checkbox"

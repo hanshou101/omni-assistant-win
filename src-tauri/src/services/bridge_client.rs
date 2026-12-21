@@ -21,13 +21,23 @@ pub struct BridgeClient {
 
 impl BridgeClient {
     pub fn new(home_dir: PathBuf) -> Self {
+        let mut default_headers = reqwest::header::HeaderMap::new();
+        let ver = env!("CARGO_PKG_VERSION");
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(&format!("OmniAssistant/{ver}")) {
+            default_headers.insert("x-omni-client", v);
+        }
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(ver) {
+            default_headers.insert("x-omni-engine-version", v);
+        }
         let http_health = Client::builder()
+            .default_headers(default_headers.clone())
             .connect_timeout(Duration::from_millis(800))
             .timeout(Duration::from_millis(1500))
             .no_proxy()
             .build()
             .expect("failed to build health reqwest client");
         let http_action = Client::builder()
+            .default_headers(default_headers)
             .connect_timeout(Duration::from_millis(1200))
             .timeout(Duration::from_secs(6))
             .no_proxy()

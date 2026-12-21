@@ -114,6 +114,7 @@ export interface ActionSettings {
 
 export interface UpdateTriggerSettingsRequest {
   longRightClickEnabled?: boolean;
+  longRightClickMs?: number;
   middleClickEnabled?: boolean;
   doubleTapCtrlEnabled?: boolean;
   autoHideOnBlur?: boolean;
