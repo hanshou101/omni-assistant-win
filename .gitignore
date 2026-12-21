@@ -1,0 +1,24 @@
+# Rust / Tauri
+/src-tauri/target/
+/target/
+Cargo.lock.bak
+
+# Frontend / Node
+node_modules/
+dist/
+.vite/
+*.local
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Runtime secrets / local configs (NEVER commit)
+.env
+.env.*
+bridge.json
+actions.local.yaml
+*.key
+*.pem

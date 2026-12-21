@@ -1,0 +1,136 @@
+# 万能助手 (OmniAssistant) 双端共享协议与契约 v1.0
+
+本文档是 **Windows 原生引擎 (`omni-assistant-win`, Rust + Tauri v2)** 与 **Obsidian 独立兄弟插件 (`plugins/omni-assistant`, TypeScript + React)** 的权威共享契约。任何跨端字段修改必须先更新本文档并在双端同步覆盖单元测试。
+
+---
+
+## 1. 本地状态目录与文件布局
+
+Windows 本机运行时目录：`%LOCALAPPDATA%\OmniAssistant\`（开发测试可通过环境变量 `OMNI_ASSISTANT_HOME` 覆写）。
+
+| 文件路径 | 写入方 | 读取方 | 用途 |
+| :--- | :--- | :--- | :--- |
+| `actions.yaml` | Obsidian 插件（可视化编辑）或用户手改；首次启动由引擎生成默认模板 | 双端共享读取＋热重载 | 声明式动作注册表（单事实源；若配置了 Vault 路径，可同步镜像至 Vault 内指定路径） |
+| `bridge.json` | Obsidian 插件启动时写入，卸载时清理 | Windows 原生引擎 | 本地 Loopback 服务发现文件（含 `port`、`token`、`vaultName`、`vaultPath`、`pid`、`updatedAt`、`pluginVersion`） |
+| `settings.json` | Windows 原生引擎 | Windows 原生引擎 | 触发手势阈值、快捷键、WebView2 内存策略、独立 VLM 兜底配置等本机偏好 |
+
+> **安全硬红线**：
+> 1. Obsidian 插件 HTTP 服务 **必须仅绑定 `127.0.0.1`**（随机可用端口或固定端口回退），绝不监听 `0.0.0.0`。
+> 2. 所有非 `/api/health` 写操作或读取隐私数据的请求必须携带 `Authorization: Bearer <token>`（来自 `bridge.json`，每次启动生成 32 字节加密随机 hex）。
+> 3. `bridge.json` 与日志严禁打印明文 API Key。
+
+---
+
+## 2. 统一多模态上下文契约 (`ContextPayload`)
+
+无论由「长按右键 / 鼠标中键」「剪贴板 3 秒热键」「Win10 原生右键 `--context-file`」还是未来「语音 / 视频 / Chrome 扩展」触发，引擎均组装同一结构：
+
+```json
+{
+  "version": "1.0",
+  "capturedAt": "2026-12-21T04:00:00Z",
+  "trigger": "long_right_click | middle_click | hotkey_clipboard | shell_context_menu | cli | audio_hotkey",
+  "kind": "text | url | image | files | audio | video | color | window | empty",
+  "text": "选中的纯文本或剪贴板文本（可选）",
+  "url": "若 text 为合法 http(s) URL 则提取（可选）",
+  "image": {
+    "mime": "image/png",
+    "base64": "<可选，传输大图像时可用 tempPath 替代>",
+    "tempPath": "<可选，%TEMP% 临时 PNG 路径>",
+    "width": 800,
+    "height": 600,
+    "source": "clipboard | file | region_capture | uia_element"
+  },
+  "files": [
+    {
+      "path": "C:\\Users\\...\\demo.png",
+      "name": "demo.png",
+      "ext": ".png",
+      "isDir": false,
+      "category": "image | pdf | audio | video | text | code | folder | other"
+    }
+  ],
+  "cursor": { "x": 1200, "y": 640 },
+  "targetRect": { "x": 900, "y": 400, "width": 600, "height": 420 },
+  "pixelHex": "#2F81F7",
+  "foregroundApp": {
+    "exe": "chrome.exe",
+    "title": "Page Title",
+    "pid": 12345,
+    "isTerminal": false
+  }
+}
+```
+
+### 2.1 文本捕获与终端 `SIGINT` 防护不变量
+
+1. 优先尝试 Windows UI Automation (`IUIAutomation` `TextPattern.GetSelection()`)。
+2. 若 UIA 返回空，检查前景进程 `foregroundApp.exe`（大小写不敏感）是否命中终端黑名单：
+   - 默认黑名单：`wt.exe`, `windowsterminal.exe`, `cmd.exe`, `powershell.exe`, `pwsh.exe`, `bash.exe`, `mintty.exe`, `conhost.exe`, `alacritty.exe`, `wezterm-gui.exe`, `kitty.exe`, `putty.exe`, `xshell.exe`, `tabby.exe`, `hyper.exe`, `ssh.exe`。
+   - **命中黑名单时严禁模拟 `Ctrl+C`**（防止发送 `SIGINT` 中断运行中命令），仅回退读取现有剪贴板或标记 `kind: "empty"` 并提示原因。
+3. 非终端窗口执行模拟 `Ctrl+C` 前记录 `GetClipboardSequenceNumber()`，且备份与还原仅处理标准 `CF_UNICODETEXT`（绝不触碰 Office 私有 OLE 句柄以防宿主机崩溃）。
+4. 桌面图标与资源管理器选定文件优先走 COM `IShellWindows`（含 `SWC_DESKTOP = 8`），完全不碰剪贴板。
+
+---
+
+## 3. 声明式动作注册表 (`actions.yaml`)
+
+```yaml
+version: 1
+settings:
+  longRightClickMs: 260
+  longRightClickMoveTolerancePx: 8
+  middleClickEnabled: true
+  clipboardHotkey: "Alt+Q"
+  clipboardAutoPasteWindowSec: 5
+  urlMaxEncodedChars: 1800
+actions:
+  - id: google-ai-search
+    name: "Google AI 搜索"
+    prefix: "ai"
+    icon: "sparkles"
+    layer: "L1"               # L1=引擎可独立秒开执行 | L2=优先走 Obsidian 插件联动
+    pinToSuperPanel: true
+    contexts: ["text", "url"]
+    kind: "url"
+    template: "https://www.google.com/search?udm=50&q={{encoded_text}}"
+    longTextFallback: "vlm_or_ai_bubble"
+```
+
+### 3.1 支持的 `kind` 枚举
+
+- `url`：打开外部浏览器 URL（严格 `encodeURIComponent`，超过 `urlMaxEncodedChars` 时触发 `longTextFallback` 或截断提示，禁止静默丢字）。
+- `url_multi`：批量并发打开多个 URL（如双引擎对比 `udm=50` + Perplexity）。
+- `ocr_local`：调用 Win10 原生 `Windows.Media.Ocr` 离线提取文字（支持后续一键复制 / 送 `udm=50` / 搜不贰过）。
+- `vlm_ask`：多模态看图问答 / 公式转 Markdown / 图片翻译（直传图片 + 提示词至 VLM API，流式气泡展示）。
+- `snip_pin`：智能吸框（UIA `ElementFromPoint`）/ 自由拉框截图并置顶贴图（Pin）。
+- `qr_decode`：离线扫描解码图片或屏幕区域中的二维码。
+- `color_pick`：游标像素取色（HEX / RGB）。
+- `file_process`：图片压缩 / 转 WebP / 转 Base64 / 音视频与 PDF 扩展槽位。
+- `win_system`：窗口置顶切换、剪贴板洗净纯文本、复制文件路径、当前目录开终端等系统动作。
+- `obsidian_inbox`（L2）：写入 2A-META 资讯收件箱（Obsidian 运行时走 Loopback API；关闭时按配置可直写本地 Vault 路径或唤起 `obsidian://`）。
+- `obsidian_buerguo`（L2）：检索《不贰过》条目库，命中结果直接内嵌展示于面板，未命中可一键转送 `udm=50`。
+- `obsidian_archive`（L2）：归档右键选中的桌面/本地文件至 Vault 附件目录并复制 `[[双链]]` / `![[图片]]` 到剪贴板。
+- `obsidian_cockpit`（L2）：经 Obsidian 命令面板执行 `life-cockpit` 已注册命令（开/停番茄、F1 大页、免打扰/客户现场切换）。
+
+---
+
+## 4. Obsidian 插件 Loopback HTTP API 契约
+
+基址：`http://127.0.0.1:<port>`（来自 `bridge.json`），所有请求/响应均为 UTF-8 JSON。
+
+| 方法与路径 | 鉴权 | 请求体要点 | 响应体要点 |
+| :--- | :--- | :--- | :--- |
+| `GET /api/health` | 无 | — | `{ "ok": true, "plugin": "omni-assistant", "version": "0.1.0", "vaultName": "...", "hasLifeCockpit": true, "hasBuErGuo": true, "hasAiConfig": true }` |
+| `POST /api/inbox` | Bearer | `{ "text": "...", "url"?: "...", "sourceTitle"?: "...", "sourceApp"?: "...", "tags"?: [] }` | `{ "ok": true, "path": "驾驶舱运行区/资讯收件箱/...", "mode": "appended" }` |
+| `POST /api/search-buerguo` | Bearer | `{ "query": "...", "limit"?: 10 }` | `{ "ok": true, "hits": [{ "title": "...", "path": "...", "snippet": "...", "obsidianUri": "obsidian://open?..." }] }` |
+| `POST /api/archive-file` | Bearer | `{ "sourcePath": "C:\\...\\a.png", "targetDir"?: "..." }` | `{ "ok": true, "vaultPath": "...", "wikiLink": "![[...]]" }` |
+| `POST /api/cockpit-action` | Bearer | `{ "commandId": "life-cockpit:..." }` | `{ "ok": true, "executed": true }` 或 `{ "ok": false, "error": "command_not_found" }` |
+| `GET /api/ai-config` | Bearer | — | `{ "ok": true, "available": true, "baseUrl": "...", "model": "...", "vlmModel": "...", "apiKey": "..." }`（仅允许带正确 Bearer Token 的本机引擎读取，遵循 `D-hugerepo/E1` 读取 `life-cockpit/data.json` 顶层字段 + `omni-assistant` VLM 覆写） |
+| `POST /api/sync-actions` | Bearer | `{ "yaml": "..." }` | `{ "ok": true }`（双向同步校验合法的 `actions.yaml`） |
+
+### 4.1 统一错误响应格式
+
+```json
+{ "ok": false, "code": "unauthorized | invalid_payload | not_found | io_error", "message": "..." }
+```
