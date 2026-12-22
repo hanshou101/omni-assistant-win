@@ -7,12 +7,15 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationTextPattern, TreeScope_Subtree,
-    UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+    TreeScope_Subtree, UIA_EditControlTypeId, UIA_TextPatternId, UIA_WindowControlTypeId,
 };
 
 use crate::core::protocol::{CursorPos, ScreenRect};
+use crate::core::selection::{sanitize_uia_fallback_text, UiaSelectionProbe};
 use crate::core::snip::{SnapCandidateKind, SnapCandidateRect};
+
+const MAX_UIA_ANCESTOR_HOPS: usize = 16;
 
 struct ComMtaGuard {
     should_uninit: bool,
@@ -45,19 +48,65 @@ unsafe fn create_bounded_uia() -> Option<IUIAutomation> {
     Some(uia)
 }
 
-/// Attempt zero-clipboard selected text extraction via `IUIAutomation` `TextPattern.GetSelection()`.
-pub fn try_get_selected_text() -> Option<String> {
+/// Find the focused UIA element (or its nearest enclosing non-window ancestor up to
+/// `MAX_UIA_ANCESTOR_HOPS` hops) that exposes `IUIAutomationTextPattern`.
+unsafe fn find_focused_text_pattern(
+    uia: &IUIAutomation,
+) -> Option<(IUIAutomationElement, IUIAutomationTextPattern)> {
+    let focused = uia.GetFocusedElement().ok()?;
+    if let Ok(pattern) = focused.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+    {
+        return Some((focused, pattern));
+    }
+
+    let walker = uia.RawViewWalker().ok()?;
+    let mut cur = focused;
+    for _ in 0..MAX_UIA_ANCESTOR_HOPS {
+        let Ok(parent) = walker.GetParentElement(&cur) else {
+            break;
+        };
+        if let Ok(ct) = parent.CurrentControlType() {
+            if ct == UIA_WindowControlTypeId {
+                break;
+            }
+        }
+        if let Ok(pattern) =
+            parent.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+        {
+            return Some((parent, pattern));
+        }
+        cur = parent;
+    }
+
+    None
+}
+
+/// Probe Windows UI Automation `TextPattern` to determine whether the focused control has:
+/// - `NonEmpty`: active selected text (used as corroboration + fallback if `Ctrl+C` is unsupported/blocked),
+/// - `ConfirmedEmpty`: materialized `DocumentRange` with an empty/collapsed selection (prevents accidental
+///   whole-line copy on `Ctrl+C` inside CodeMirror 6 / Monaco editors such as Obsidian Edit mode),
+/// - `Unavailable`: no `TextPattern`, cold/unmaterialized AXTree, or timeout.
+pub fn probe_selection() -> UiaSelectionProbe {
     let _com = ComMtaGuard::init();
     unsafe {
-        let uia = create_bounded_uia()?;
-        let focused = uia.GetFocusedElement().ok()?;
-        let pattern: IUIAutomationTextPattern =
-            focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-        let ranges = pattern.GetSelection().ok()?;
-        let count = ranges.Length().ok()?;
-        if count <= 0 {
-            return None;
-        }
+        let Some(uia) = create_bounded_uia() else {
+            return UiaSelectionProbe::Unavailable;
+        };
+        let Some((elem, pattern)) = find_focused_text_pattern(&uia) else {
+            return UiaSelectionProbe::Unavailable;
+        };
+
+        let is_edit_control = elem
+            .CurrentControlType()
+            .map(|ct| ct == UIA_EditControlTypeId)
+            .unwrap_or(false);
+
+        let Ok(ranges) = pattern.GetSelection() else {
+            return UiaSelectionProbe::Unavailable;
+        };
+        let Ok(count) = ranges.Length() else {
+            return UiaSelectionProbe::Unavailable;
+        };
 
         let mut collected = String::new();
         for i in 0..count {
@@ -73,11 +122,37 @@ pub fn try_get_selected_text() -> Option<String> {
                 }
             }
         }
-        if collected.trim().is_empty() {
-            None
-        } else {
-            Some(collected)
+
+        if let Some(clean) = sanitize_uia_fallback_text(&collected) {
+            return UiaSelectionProbe::NonEmpty {
+                text: clean,
+                is_edit_control,
+            };
         }
+
+        // Only report `ConfirmedEmpty` when the provider's `DocumentRange` is actually materialized
+        // (non-empty). Cold Chromium/Electron AX trees return an empty `DocumentRange` alongside an
+        // empty `GetSelection()` even while text IS selected on screen.
+        let doc_has_text = pattern
+            .DocumentRange()
+            .ok()
+            .and_then(|doc| doc.GetText(4).ok())
+            .map(|bstr| !bstr.to_string().is_empty())
+            .unwrap_or(false);
+
+        if doc_has_text {
+            UiaSelectionProbe::ConfirmedEmpty { is_edit_control }
+        } else {
+            UiaSelectionProbe::Unavailable
+        }
+    }
+}
+
+/// Attempt zero-clipboard selected text extraction via `IUIAutomation` `TextPattern.GetSelection()`.
+pub fn try_get_selected_text() -> Option<String> {
+    match probe_selection() {
+        UiaSelectionProbe::NonEmpty { text, .. } => Some(text),
+        _ => None,
     }
 }
 

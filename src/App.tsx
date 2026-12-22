@@ -290,7 +290,7 @@ export function App({ api: injectedApi }: AppProps) {
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
   const directResultModalRef = useRef<boolean>(false);
-  const [appVersion, setAppVersion] = useState("0.2.3");
+  const [appVersion, setAppVersion] = useState("0.2.4");
   const [compactMode, setCompactMode] = useState(false);
   const [reverseOrder, setReverseOrder] = useState(false);
   const suppressWheelUntilRef = useRef<number>(0);
@@ -470,7 +470,7 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
-          setAppVersion(boot.appVersion ?? "0.2.3");
+          setAppVersion(boot.appVersion ?? "0.2.4");
           setAhkDetected(Boolean(boot.ahkDetected));
           setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
           setIsElevated(Boolean(boot.isElevated));

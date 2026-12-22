@@ -48,7 +48,7 @@ export function ContextBanner({
     summaryText = context.url;
   } else if (context.kind === "text" && context.text) {
     const clean = context.text.replace(/\s+/g, " ").trim();
-    const charCount = Array.from(context.text).length;
+    const charCount = Array.from(context.text.trim()).length;
     kindBadge = `选中文本 · ${charCount} 字`;
     summaryText = clean.length > 90 ? `${clean.slice(0, 90)}…` : clean;
   } else if (context.kind === "files" && context.files && context.files.length > 0) {
