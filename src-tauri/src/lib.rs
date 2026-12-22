@@ -653,7 +653,11 @@ fn format_radial_context_label(ctx: &ContextPayload) -> String {
     match ctx.kind {
         crate::core::protocol::ContextKind::Url => "链接 URL".into(),
         crate::core::protocol::ContextKind::Text => {
-            let n = ctx.text.as_deref().map(|s| s.chars().count()).unwrap_or(0);
+            let n = ctx
+                .text
+                .as_deref()
+                .map(|s| s.trim().chars().count())
+                .unwrap_or(0);
             format!("选中文本 · {n} 字")
         }
         crate::core::protocol::ContextKind::Files => {
@@ -3474,10 +3478,20 @@ pub fn run() {
                 handle_cli_invocation(app, cmd);
             } else {
                 let state = app.state::<Arc<AppState>>();
+                let window_sec = state
+                    .actions
+                    .read()
+                    .map(|c| c.settings.clipboard_auto_paste_window_sec)
+                    .unwrap_or(3);
+                let extra = state
+                    .settings
+                    .read()
+                    .map(|s| s.extra_terminal_blacklist.clone())
+                    .unwrap_or_default();
                 let captured = platform::capture_context_for_clipboard_hotkey(
                     &state.clipboard_monitor,
-                    3,
-                    &[],
+                    window_sec,
+                    &extra,
                 );
                 if !captured.suppressed_by_uac {
                     show_super_panel_with_context(app, captured.payload, captured.foreground_hwnd);
