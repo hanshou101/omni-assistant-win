@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DEFAULT_ASK_QUICK_PROMPTS } from "../lib/askPrompts";
 import { createTauriBridgeApi, isTauriRuntime, type OmniBridgeApi } from "../lib/tauriBridge";
 import type {
   ActionsConfig,
@@ -44,6 +45,9 @@ const DEFAULT_PREVIEW_SETTINGS: LocalSettings = {
   extraTerminalBlacklist: [],
   urlBrowser: "system",
   urlBrowserPath: "",
+  askQuickPrompts: DEFAULT_ASK_QUICK_PROMPTS,
+  askChipClickMode: "send",
+  askDefaultTarget: "last_used",
 };
 
 interface SettingsWindowProps {
@@ -51,9 +55,18 @@ interface SettingsWindowProps {
   initialTab?: SettingsTabId;
 }
 
+const VALID_TABS: readonly SettingsTabId[] = [
+  "interaction",
+  "search_url",
+  "ask_prompts",
+  "obsidian",
+  "system",
+];
+
 export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowProps) {
   const api = useMemo(() => injectedApi ?? createTauriBridgeApi(), [injectedApi]);
-  const [appVersion, setAppVersion] = useState("0.2.2");
+  const [appVersion, setAppVersion] = useState("0.2.3");
+  const [activeTabOverride, setActiveTabOverride] = useState<SettingsTabId | undefined>(initialTab);
   const [actionsConfig, setActionsConfig] = useState<ActionsConfig>(DEFAULT_PREVIEW_ACTIONS);
   const [settings, setSettings] = useState<LocalSettings>(DEFAULT_PREVIEW_SETTINGS);
   const [contextMenuStatus, setContextMenuStatus] = useState<ContextMenuStatus>({
@@ -117,6 +130,13 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
         api.onSettingsUpdated((s) => {
           if (active) setSettings(s);
         }),
+        api.onSettingsNavigate((rawTab) => {
+          if (!active) return;
+          const norm = rawTab.trim().toLowerCase() as SettingsTabId;
+          if (VALID_TABS.includes(norm)) {
+            setActiveTabOverride(norm);
+          }
+        }),
         api.onUpdateAvailable((info) => {
           if (active) setLatestUpdate(info);
         }),
@@ -162,7 +182,7 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
         latestUpdate={latestUpdate}
         updateProgress={updateProgress}
         standalone
-        initialTab={initialTab}
+        initialTab={activeTabOverride ?? initialTab}
         toast={toast}
         onActionsConfigChanged={setActionsConfig}
         onSettingsChanged={setSettings}

@@ -31,6 +31,7 @@ import type {
   StartVlmStreamRequest,
   SyncObsidianPluginRequest,
   UpdateApplyResult,
+  UpdateAskPreferencesRequest,
   UpdateCheckResult,
   UpdateProgressEvent,
   UpdateTriggerSettingsRequest,
@@ -46,6 +47,7 @@ export const EVENT_RADIAL_MODE = "omni://radial-mode";
 export const EVENT_RADIAL_CLOSE = "omni://radial-close";
 export const EVENT_ACTIONS_UPDATED = "omni://actions-updated";
 export const EVENT_SETTINGS_UPDATED = "omni://settings-updated";
+export const EVENT_SETTINGS_NAVIGATE = "omni://settings-navigate";
 export const EVENT_ACTIONS_ERROR = "omni://actions-error";
 export const EVENT_BRIDGE_UPDATED = "omni://bridge-updated";
 export const EVENT_ACTION_TOAST = "omni://action-toast";
@@ -68,7 +70,7 @@ export interface OmniBridgeApi {
   commitRadialSector(sector: number): Promise<void>;
   cancelRadialMenu(): Promise<void>;
   updateTriggerSettings(request: UpdateTriggerSettingsRequest): Promise<ActionsConfig>;
-  openSettingsWindow(): Promise<void>;
+  openSettingsWindow(tab?: string): Promise<void>;
   createStartMenuShortcut(): Promise<string>;
   setAutostartEnabled(enabled: boolean): Promise<boolean>;
   openExternalUrl(url: string): Promise<void>;
@@ -77,6 +79,7 @@ export interface OmniBridgeApi {
   installContextMenu(): Promise<ContextMenuStatus>;
   uninstallContextMenu(): Promise<ContextMenuStatus>;
   updateLocalSettings(settings: LocalSettings): Promise<LocalSettings>;
+  updateAskPreferences(request: UpdateAskPreferencesRequest): Promise<LocalSettings>;
   checkForUpdate(): Promise<UpdateCheckResult>;
   applyUpdate(): Promise<UpdateApplyResult>;
   discoverObsidianVaults(): Promise<ObsidianVaultInfo[]>;
@@ -123,6 +126,7 @@ export interface OmniBridgeApi {
   onRadialClose(cb: () => void): Promise<UnlistenFn>;
   onActionsUpdated(cb: (config: ActionsConfig) => void): Promise<UnlistenFn>;
   onSettingsUpdated(cb: (settings: LocalSettings) => void): Promise<UnlistenFn>;
+  onSettingsNavigate(cb: (tab: string) => void): Promise<UnlistenFn>;
   onActionsError(cb: (message: string) => void): Promise<UnlistenFn>;
   onBridgeUpdated(cb: (status: BridgeStatusSummary) => void): Promise<UnlistenFn>;
   onActionToast(cb: (toast: { ok: boolean; message: string }) => void): Promise<UnlistenFn>;
@@ -147,7 +151,8 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     cancelRadialMenu: () => invoke<void>("cancel_radial_menu"),
     updateTriggerSettings: (request) =>
       invoke<ActionsConfig>("update_trigger_settings", { request }),
-    openSettingsWindow: () => invoke<void>("open_settings_window"),
+    openSettingsWindow: (tab) =>
+      invoke<void>("open_settings_window", { tab: tab ?? null }),
     createStartMenuShortcut: () => invoke<string>("create_start_menu_shortcut_cmd"),
     setAutostartEnabled: (enabled) => invoke<boolean>("set_autostart_enabled_cmd", { enabled }),
     openExternalUrl: (url) => invoke<void>("open_external_url", { url }),
@@ -167,8 +172,22 @@ export function createTauriBridgeApi(): OmniBridgeApi {
           extraTerminalBlacklist: settings.extraTerminalBlacklist,
           urlBrowser: settings.urlBrowser ?? "system",
           urlBrowserPath: settings.urlBrowserPath ?? "",
+          ...(settings.askQuickPrompts !== undefined
+            ? { askQuickPrompts: settings.askQuickPrompts }
+            : {}),
+          ...(settings.askChipClickMode !== undefined
+            ? { askChipClickMode: settings.askChipClickMode }
+            : {}),
+          ...(settings.askDefaultTarget !== undefined
+            ? { askDefaultTarget: settings.askDefaultTarget }
+            : {}),
+          ...(settings.askLastTargetActionId !== undefined
+            ? { askLastTargetActionId: settings.askLastTargetActionId }
+            : {}),
         },
       }),
+    updateAskPreferences: (request) =>
+      invoke<LocalSettings>("update_ask_preferences", { request }),
     checkForUpdate: () => invoke<UpdateCheckResult>("check_for_update_cmd"),
     applyUpdate: () => invoke<UpdateApplyResult>("apply_update_cmd"),
     discoverObsidianVaults: () => invoke<ObsidianVaultInfo[]>("discover_obsidian_vaults_cmd"),
@@ -245,6 +264,10 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onSettingsUpdated: (cb) =>
       isTauriRuntime()
         ? listen<LocalSettings>(EVENT_SETTINGS_UPDATED, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onSettingsNavigate: (cb) =>
+      isTauriRuntime()
+        ? listen<string>(EVENT_SETTINGS_NAVIGATE, (e) => cb(e.payload))
         : Promise.resolve(noopUnlisten),
     onActionsError: (cb) =>
       isTauriRuntime()

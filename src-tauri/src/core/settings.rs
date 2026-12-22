@@ -106,6 +106,107 @@ impl fmt::Debug for ObsidianPluginSourceConfig {
     }
 }
 
+/// Customizable quick prompt preset for the "围绕选中内容补充提问" (AskCompose) panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskQuickPrompt {
+    pub id: String,
+    pub label: String,
+    pub prompt: String,
+}
+
+/// Built-in default quick prompts (fully editable, reorderable, and deletable by the user).
+pub fn default_ask_quick_prompts() -> Vec<AskQuickPrompt> {
+    vec![
+        AskQuickPrompt {
+            id: "explain-plain".to_string(),
+            label: "通俗解释".to_string(),
+            prompt: "请用通俗易懂的大白话解释下面这段内容的核心意思与背景：".to_string(),
+        },
+        AskQuickPrompt {
+            id: "summarize-points".to_string(),
+            label: "总结要点".to_string(),
+            prompt: "请提炼下面这段内容最核心的 3-5 条关键要点：".to_string(),
+        },
+        AskQuickPrompt {
+            id: "translate-zh".to_string(),
+            label: "翻译成中文".to_string(),
+            prompt: "请将下面这段内容准确、自然地翻译为中文，并解释关键专业术语：".to_string(),
+        },
+        AskQuickPrompt {
+            id: "debug-error".to_string(),
+            label: "排查报错".to_string(),
+            prompt: "请直接定位下面这段报错或现象的根因，并给出最快的排查与修复步骤：".to_string(),
+        },
+        AskQuickPrompt {
+            id: "concrete-examples".to_string(),
+            label: "举具体例子".to_string(),
+            prompt: "请结合实际场景，举 2 个具体例子帮我直观理解下面这段话：".to_string(),
+        },
+        AskQuickPrompt {
+            id: "critical-review".to_string(),
+            label: "批判性审视".to_string(),
+            prompt: "请客观看待下面这段观点：它的前提假设、潜在漏洞与反例是什么？".to_string(),
+        },
+    ]
+}
+
+/// Normalize & deduplicate user-edited quick prompts while preserving exact ordering (including
+/// intentionally empty lists).
+pub fn normalize_ask_quick_prompts(items: Vec<AskQuickPrompt>) -> Vec<AskQuickPrompt> {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.into_iter().enumerate() {
+        let mut label = item.label.trim().to_string();
+        let mut prompt = item.prompt.trim().to_string();
+        if label.is_empty() && prompt.is_empty() {
+            continue;
+        }
+        if label.is_empty() {
+            let derived: String = prompt.chars().take(12).collect();
+            label = derived;
+        }
+        if prompt.is_empty() {
+            prompt = label.clone();
+        }
+        let base_id = {
+            let trimmed = item.id.trim();
+            if trimmed.is_empty() {
+                format!("custom-{}", idx + 1)
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let mut unique_id = base_id.clone();
+        let mut suffix = 2usize;
+        while !seen_ids.insert(unique_id.clone()) {
+            unique_id = format!("{base_id}-{suffix}");
+            suffix += 1;
+        }
+        out.push(AskQuickPrompt {
+            id: unique_id,
+            label,
+            prompt,
+        });
+    }
+    out
+}
+
+pub fn normalize_ask_chip_click_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "fill" => "fill".to_string(),
+        _ => "send".to_string(),
+    }
+}
+
+fn default_ask_chip_click_mode() -> String {
+    "send".to_string()
+}
+
+fn default_ask_default_target() -> String {
+    "last_used".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSettings {
@@ -147,6 +248,18 @@ pub struct LocalSettings {
     /// Optional Obsidian plugin source for one-click install/sync into a Vault from the Windows engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obsidian_plugin_source: Option<ObsidianPluginSourceConfig>,
+    /// Customizable quick prompt chips for AskComposePanel (single source of truth; empty Vec is preserved).
+    #[serde(default = "default_ask_quick_prompts")]
+    pub ask_quick_prompts: Vec<AskQuickPrompt>,
+    /// Click behavior on Ask quick prompt chips: `"send"` (instant 1-click send, default) | `"fill"` (insert to edit).
+    #[serde(default = "default_ask_chip_click_mode")]
+    pub ask_chip_click_mode: String,
+    /// Preferred target engine in AskComposePanel: `"last_used"` (default) or an explicit action ID.
+    #[serde(default = "default_ask_default_target")]
+    pub ask_default_target: String,
+    /// Remembered last-used target AI action ID in AskComposePanel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_last_target_action_id: Option<String>,
 }
 
 fn default_theme() -> String {
@@ -180,6 +293,10 @@ impl Default for LocalSettings {
             url_browser: default_url_browser(),
             url_browser_path: None,
             obsidian_plugin_source: None,
+            ask_quick_prompts: default_ask_quick_prompts(),
+            ask_chip_click_mode: default_ask_chip_click_mode(),
+            ask_default_target: default_ask_default_target(),
+            ask_last_target_action_id: None,
         }
     }
 }
@@ -220,6 +337,11 @@ pub struct SafeLocalSettingsView {
     pub plugin_source_location: Option<String>,
     pub plugin_source_has_token: bool,
     pub plugin_source_auto_sync: bool,
+    pub ask_quick_prompts: Vec<AskQuickPrompt>,
+    pub ask_chip_click_mode: String,
+    pub ask_default_target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_last_target_action_id: Option<String>,
 }
 
 impl LocalSettings {
@@ -274,6 +396,14 @@ impl LocalSettings {
                 .as_ref()
                 .map(|p| p.auto_sync_on_startup)
                 .unwrap_or(false),
+            ask_quick_prompts: self.ask_quick_prompts.clone(),
+            ask_chip_click_mode: normalize_ask_chip_click_mode(&self.ask_chip_click_mode),
+            ask_default_target: if self.ask_default_target.trim().is_empty() {
+                default_ask_default_target()
+            } else {
+                self.ask_default_target.clone()
+            },
+            ask_last_target_action_id: self.ask_last_target_action_id.clone(),
         }
     }
 }
@@ -339,5 +469,81 @@ mod tests {
         assert!(safe_json.contains("\"hasStandaloneVlm\":true"));
         assert!(safe_json.contains("\"hasMediaTranscribe\":true"));
         assert!(safe_json.contains("\"pluginSourceHasToken\":true"));
+    }
+
+    #[test]
+    fn legacy_settings_json_populates_default_ask_quick_prompts_while_explicit_empty_is_preserved()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        // 1. Legacy v0.2.2 settings.json without askQuickPrompts loads the 6 built-in defaults
+        fs::write(
+            &path,
+            r#"{
+  "theme": "light",
+  "autoCheckUpdate": true,
+  "autoInstallUpdate": false,
+  "enableWebviewLowMemory": false,
+  "webviewLowMemoryDelaySecs": 60,
+  "extraTerminalBlacklist": []
+}"#,
+        )
+        .unwrap();
+        let loaded = load_or_create_settings(&path);
+        assert_eq!(loaded.ask_quick_prompts.len(), 6);
+        assert_eq!(loaded.ask_quick_prompts[0].label, "通俗解释");
+        assert_eq!(loaded.ask_chip_click_mode, "send");
+        assert_eq!(loaded.ask_default_target, "last_used");
+
+        // 2. User deletes every chip -> explicit empty [] must persist across restart!
+        let mut edited = loaded.clone();
+        edited.ask_quick_prompts.clear();
+        edited.ask_chip_click_mode = "fill".into();
+        edited.ask_last_target_action_id = Some("dual-ai-compare".into());
+        save_settings(&path, &edited).unwrap();
+
+        let reloaded = load_or_create_settings(&path);
+        assert!(reloaded.ask_quick_prompts.is_empty());
+        assert_eq!(reloaded.ask_chip_click_mode, "fill");
+        assert_eq!(
+            reloaded.ask_last_target_action_id.as_deref(),
+            Some("dual-ai-compare")
+        );
+    }
+
+    #[test]
+    fn normalize_ask_quick_prompts_trims_deduplicates_and_derives_missing_fields() {
+        let normalized = normalize_ask_quick_prompts(vec![
+            AskQuickPrompt {
+                id: "  ".into(),
+                label: "  ".into(),
+                prompt: "  ".into(),
+            },
+            AskQuickPrompt {
+                id: "dup".into(),
+                label: " 架构评审 ".into(),
+                prompt: " 请从架构师角度指出 3 个最大风险： ".into(),
+            },
+            AskQuickPrompt {
+                id: "dup".into(),
+                label: "".into(),
+                prompt: "请用表格对比这两种技术方案的优缺点".into(),
+            },
+            AskQuickPrompt {
+                id: "label-only".into(),
+                label: "翻译成地道英文".into(),
+                prompt: "".into(),
+            },
+        ]);
+
+        assert_eq!(normalized.len(), 3);
+        assert_eq!(normalized[0].id, "dup");
+        assert_eq!(normalized[0].label, "架构评审");
+        assert_eq!(normalized[0].prompt, "请从架构师角度指出 3 个最大风险：");
+        assert_eq!(normalized[1].id, "dup-2");
+        assert_eq!(normalized[1].label, "请用表格对比这两种技术方");
+        assert_eq!(normalized[2].id, "label-only");
+        assert_eq!(normalized[2].prompt, "翻译成地道英文");
     }
 }
