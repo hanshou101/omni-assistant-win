@@ -101,6 +101,8 @@ export function AskComposePanel({
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const editorLabelRef = useRef<HTMLInputElement>(null);
+  const editorBoxRef = useRef<HTMLDivElement>(null);
+  const managePanelRef = useRef<HTMLDivElement>(null);
   const subEditorOpenRef = useRef(false);
   subEditorOpenRef.current = Boolean(editor || showQuoteEditor);
 
@@ -136,9 +138,20 @@ export function AskComposePanel({
 
   useEffect(() => {
     if (editorOpenKey) {
-      window.setTimeout(() => editorLabelRef.current?.focus(), 0);
+      window.setTimeout(() => {
+        editorBoxRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+        editorLabelRef.current?.focus();
+      }, 0);
     }
   }, [editorOpenKey]);
+
+  useEffect(() => {
+    if (managing) {
+      window.setTimeout(() => {
+        managePanelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }, 0);
+    }
+  }, [managing]);
 
   useEffect(() => {
     if (!confirmReset) return;
@@ -383,7 +396,15 @@ export function AskComposePanel({
               ? "Google AI (udm=50)"
               : opt.id === "dual-ai-compare"
                 ? "双引擎对比"
-                : opt.name}
+                : opt.id === "perplexity-search"
+                  ? "Perplexity"
+                  : opt.id === "chatgpt-search"
+                    ? "ChatGPT"
+                    : opt.id === "claude-search"
+                      ? "Claude"
+                      : opt.id === "grok-search"
+                        ? "Grok"
+                        : opt.name}
           </button>
         ))}
       </div>
@@ -394,7 +415,7 @@ export function AskComposePanel({
         autoFocus
         className="ask-question-input"
         data-testid="ask-question-input"
-        rows={3}
+        rows={2}
         placeholder="输入你的疑问或指令（Enter 立即发送，Shift+Enter 换行，Alt+1~9 速发快捷项）..."
         value={question}
         onChange={(e) => setQuestion(e.target.value)}
@@ -475,7 +496,7 @@ export function AskComposePanel({
 
         {/* Inline Add / Edit Form */}
         {editor && (
-          <div className="ask-inline-editor" data-testid="ask-inline-editor">
+          <div ref={editorBoxRef} className="ask-inline-editor" data-testid="ask-inline-editor">
             <div className="ask-inline-editor-row">
               <input
                 ref={editorLabelRef}
@@ -554,7 +575,7 @@ export function AskComposePanel({
 
         {/* Quick Prompts Display: Normal Chip Row vs Inline Manage List */}
         {managing ? (
-          <div className="ask-manage-panel" data-testid="ask-manage-panel">
+          <div ref={managePanelRef} className="ask-manage-panel" data-testid="ask-manage-panel">
             {quickPrompts.length === 0 ? (
               <div className="ask-empty-chips">
                 <span>暂无快捷提问项</span>
