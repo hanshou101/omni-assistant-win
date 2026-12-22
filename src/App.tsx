@@ -7,9 +7,10 @@ import { FileProcessPanel } from "./components/FileProcessPanel";
 import { LongTextModal } from "./components/LongTextModal";
 import { OcrPanel } from "./components/OcrPanel";
 import { QrPanel } from "./components/QrPanel";
-import { SetupUpdatePanel } from "./components/SetupUpdatePanel";
+import { SetupUpdatePanel, type SettingsTabId } from "./components/SetupUpdatePanel";
 import { StatusBar } from "./components/StatusBar";
 import { VlmBubblePanel } from "./components/VlmBubblePanel";
+import { DEFAULT_ASK_QUICK_PROMPTS } from "./lib/askPrompts";
 import { buildActionFunnel, type PanelFilterTab } from "./lib/funnel";
 import { createTauriBridgeApi, isTauriRuntime, type OmniBridgeApi } from "./lib/tauriBridge";
 import type {
@@ -25,6 +26,7 @@ import type {
   OcrResultPayload,
   OpenVlmBubblePayload,
   QrScanResult,
+  UpdateAskPreferencesRequest,
   UpdateCheckResult,
   UpdateProgressEvent,
   UrlExpansionOutcome,
@@ -211,6 +213,9 @@ const INITIAL_SETTINGS: LocalSettings = {
   theme: "system",
   webviewLowMemoryDelaySecs: 60,
   extraTerminalBlacklist: [],
+  askQuickPrompts: DEFAULT_ASK_QUICK_PROMPTS,
+  askChipClickMode: "send",
+  askDefaultTarget: "last_used",
 };
 
 const TABS: { id: PanelFilterTab; label: string }[] = [
@@ -258,6 +263,7 @@ type ActiveSubpanel =
     }
   | {
       kind: "setup_update";
+      initialTab?: SettingsTabId;
     };
 
 interface AppProps {
@@ -284,7 +290,7 @@ export function App({ api: injectedApi }: AppProps) {
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
   const directResultModalRef = useRef<boolean>(false);
-  const [appVersion, setAppVersion] = useState("0.2.1");
+  const [appVersion, setAppVersion] = useState("0.2.3");
   const [compactMode, setCompactMode] = useState(false);
   const [reverseOrder, setReverseOrder] = useState(false);
   const suppressWheelUntilRef = useRef<number>(0);
@@ -464,7 +470,7 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
-          setAppVersion(boot.appVersion ?? "0.2.1");
+          setAppVersion(boot.appVersion ?? "0.2.3");
           setAhkDetected(Boolean(boot.ahkDetected));
           setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
           setIsElevated(Boolean(boot.isElevated));
@@ -718,6 +724,7 @@ export function App({ api: injectedApi }: AppProps) {
         return;
       }
       if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
         e.preventDefault();
         if (subpanel) {
           dismissSubpanelOrClose();
@@ -855,6 +862,51 @@ export function App({ api: injectedApi }: AppProps) {
     }
   };
 
+  const handleUpdateAskPreferences = useCallback(
+    async (request: UpdateAskPreferencesRequest) => {
+      // Optimistically reflect edits in preview mode and persist via Tauri IPC when available
+      setSettings((prev) => ({
+        ...prev,
+        ...(request.resetDefaults
+          ? { askQuickPrompts: DEFAULT_ASK_QUICK_PROMPTS }
+          : request.quickPrompts !== undefined
+            ? { askQuickPrompts: request.quickPrompts }
+            : {}),
+        ...(request.chipClickMode !== undefined
+          ? { askChipClickMode: request.chipClickMode }
+          : {}),
+        ...(request.defaultTarget !== undefined
+          ? { askDefaultTarget: request.defaultTarget }
+          : {}),
+        ...(request.lastTargetActionId !== undefined
+          ? { askLastTargetActionId: request.lastTargetActionId }
+          : {}),
+      }));
+      if (injectedApi || isTauriRuntime()) {
+        try {
+          const saved = await api.updateAskPreferences(request);
+          setSettings(saved);
+        } catch (err) {
+          showToast(false, `保存补充提问设置失败: ${String(err)}`);
+        }
+      }
+    },
+    [api, injectedApi, showToast],
+  );
+
+  const handleOpenSettingsTab = useCallback(
+    (tab?: SettingsTabId) => {
+      if (isTauriRuntime()) {
+        void api.openSettingsWindow(tab).catch((err) => {
+          showToast(false, `打开设置窗口失败: ${String(err)}`);
+        });
+      } else {
+        openSubpanelExpanded({ kind: "setup_update", initialTab: tab });
+      }
+    },
+    [api, openSubpanelExpanded, showToast],
+  );
+
   const handleCycleTheme = async () => {
     const order: LocalSettings["theme"][] = ["system", "light", "dark"];
     const nextTheme = order[(order.indexOf(settings.theme) + 1) % order.length];
@@ -954,13 +1006,7 @@ export function App({ api: injectedApi }: AppProps) {
             type="button"
             className="compact-util-btn"
             data-testid="compact-setup-btn"
-            onClick={() => {
-              if (isTauriRuntime()) {
-                void api.openSettingsWindow();
-              } else {
-                openSubpanelExpanded({ kind: "setup_update" });
-              }
-            }}
+            onClick={() => handleOpenSettingsTab()}
           >
             ⚙ 设置
           </button>
@@ -1028,6 +1074,7 @@ export function App({ api: injectedApi }: AppProps) {
           autostartEnabled={autostartEnabled}
           latestUpdate={latestUpdate}
           updateProgress={updateProgress}
+          initialTab={subpanel.initialTab}
           toast={toast}
           onActionsConfigChanged={setActionsConfig}
           onSettingsChanged={setSettings}
@@ -1148,6 +1195,16 @@ export function App({ api: injectedApi }: AppProps) {
             actions={actionsConfig.actions}
             urlMaxEncodedChars={actionsConfig.settings.urlMaxEncodedChars ?? 1800}
             urlOverflowPolicy={actionsConfig.settings.urlOverflowPolicy ?? "ask"}
+            quickPrompts={
+              settings.askQuickPrompts !== undefined
+                ? settings.askQuickPrompts
+                : DEFAULT_ASK_QUICK_PROMPTS
+            }
+            chipClickMode={settings.askChipClickMode === "fill" ? "fill" : "send"}
+            defaultTarget={settings.askDefaultTarget ?? "last_used"}
+            lastTargetActionId={settings.askLastTargetActionId}
+            onUpdateAskPreferences={handleUpdateAskPreferences}
+            onOpenAskSettings={() => handleOpenSettingsTab("ask_prompts")}
             onSubmit={(targetActionId, combinedText) => {
               const target = actionsConfig.actions.find((a) => a.id === targetActionId);
               directResultModalRef.current = false;
@@ -1333,13 +1390,7 @@ export function App({ api: injectedApi }: AppProps) {
         theme={settings.theme}
         hasUpdate={Boolean(latestUpdate?.hasUpdate)}
         onProbeBridge={handleProbeBridge}
-        onOpenSetupUpdate={() => {
-          if (isTauriRuntime()) {
-            void api.openSettingsWindow();
-          } else {
-            openSubpanelExpanded({ kind: "setup_update" });
-          }
-        }}
+        onOpenSetupUpdate={() => handleOpenSettingsTab()}
         onOpenActionsYaml={() => void api.openActionsYaml()}
         onToggleContextMenu={handleToggleContextMenu}
         onCycleTheme={handleCycleTheme}

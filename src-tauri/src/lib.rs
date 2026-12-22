@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder,
@@ -46,8 +46,9 @@ use crate::core::radial::{
 };
 use crate::core::registry_spec::ContextMenuStatus;
 use crate::core::settings::{
-    load_or_create_settings, save_settings, LocalSettings, MediaTranscribeConfig,
-    ObsidianPluginSourceConfig, SafeLocalSettingsView, StandaloneVlmConfig,
+    default_ask_quick_prompts, load_or_create_settings, normalize_ask_chip_click_mode,
+    normalize_ask_quick_prompts, save_settings, AskQuickPrompt, LocalSettings,
+    MediaTranscribeConfig, ObsidianPluginSourceConfig, SafeLocalSettingsView, StandaloneVlmConfig,
 };
 use crate::core::snip::SnipMode;
 use crate::core::vlm::{
@@ -97,6 +98,7 @@ pub const EVENT_RADIAL_MODE: &str = "omni://radial-mode";
 pub const EVENT_RADIAL_CLOSE: &str = "omni://radial-close";
 pub const EVENT_ACTIONS_UPDATED: &str = "omni://actions-updated";
 pub const EVENT_SETTINGS_UPDATED: &str = "omni://settings-updated";
+pub const EVENT_SETTINGS_NAVIGATE: &str = "omni://settings-navigate";
 pub const EVENT_ACTIONS_ERROR: &str = "omni://actions-error";
 pub const EVENT_BRIDGE_UPDATED: &str = "omni://bridge-updated";
 pub const EVENT_ACTION_TOAST: &str = "omni://action-toast";
@@ -169,6 +171,7 @@ pub struct TrayToggleItems {
     pub double_tap_ctrl: CheckMenuItem<Wry>,
     pub auto_hide_blur: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
+    pub context_menu: CheckMenuItem<Wry>,
     pub update_item: MenuItem<Wry>,
 }
 
@@ -198,6 +201,7 @@ pub struct AppState {
     pub auto_hide_on_blur: AtomicBool,
     pub latest_update: RwLock<Option<UpdateCheckResult>>,
     pub tray_toggles: Mutex<Option<TrayToggleItems>>,
+    pub settings_window_lock: Mutex<()>,
 }
 
 impl AppState {
@@ -258,6 +262,29 @@ struct UpdateSafeSettingsRequest {
     url_browser: Option<String>,
     #[serde(default)]
     url_browser_path: Option<String>,
+    #[serde(default)]
+    ask_quick_prompts: Option<Vec<AskQuickPrompt>>,
+    #[serde(default)]
+    ask_chip_click_mode: Option<String>,
+    #[serde(default)]
+    ask_default_target: Option<String>,
+    #[serde(default)]
+    ask_last_target_action_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateAskPreferencesRequest {
+    #[serde(default)]
+    quick_prompts: Option<Vec<AskQuickPrompt>>,
+    #[serde(default)]
+    reset_defaults: bool,
+    #[serde(default)]
+    chip_click_mode: Option<String>,
+    #[serde(default)]
+    default_target: Option<String>,
+    #[serde(default)]
+    last_target_action_id: Option<String>,
 }
 
 fn default_true_req() -> bool {
@@ -1577,46 +1604,117 @@ fn update_trigger_settings(
     })
 }
 
-fn open_or_focus_settings_window(app: &AppHandle) {
-    hide_super_panel(app, false);
-    let app_for_main = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(existing) = app_for_main.get_webview_window(SETTINGS_WINDOW_LABEL) {
-            let _ = existing.unminimize();
-            let _ = existing.show();
-            let _ = existing.set_focus();
-            return;
+fn sanitize_settings_tab(tab: Option<String>) -> Option<String> {
+    tab.and_then(|raw| {
+        let norm = raw.trim().to_ascii_lowercase();
+        match norm.as_str() {
+            "interaction" | "search_url" | "ask_prompts" | "obsidian" | "system" => Some(norm),
+            _ => None,
         }
-        let builder = WebviewWindowBuilder::new(
-            &app_for_main,
-            SETTINGS_WINDOW_LABEL,
-            WebviewUrl::App("index.html?view=settings".into()),
-        )
-        .title("万能助手 · 设置")
-        .inner_size(860.0, 620.0)
-        .min_inner_size(700.0, 480.0)
-        .resizable(true)
-        .decorations(true)
-        .always_on_top(false)
-        .skip_taskbar(false)
-        .center()
-        .focused(true);
+    })
+}
 
-        match builder.build() {
-            Ok(win) => {
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
-            Err(err) => {
-                tracing::error!("failed to create standalone settings window: {err}");
-            }
+/// Creates or focuses the standalone Settings window.
+///
+/// IMPORTANT (Windows WebView2 / wry#583):
+/// MUST ONLY be called from a non-main worker thread (e.g. `tauri::async_runtime::spawn_blocking`),
+/// NEVER synchronously from a `#[tauri::command]`, tray event handler, or inside
+/// `app.run_on_main_thread(...)`. Calling `WebviewWindowBuilder::build()` synchronously on the
+/// Win32 UI thread inside WebView2's `WebMessageReceived` callback triggers a COM STA deadlock
+/// (blank white window + entire application freeze).
+fn open_or_focus_settings_window_blocking(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    initial_tab: Option<String>,
+) -> Result<(), String> {
+    let _guard = state
+        .settings_window_lock
+        .lock()
+        .map_err(|_| "settings window lock poisoned".to_string())?;
+
+    let safe_tab = sanitize_settings_tab(initial_tab);
+
+    if let Some(existing) = app.get_webview_window(SETTINGS_WINDOW_LABEL) {
+        if let Some(ref tab) = safe_tab {
+            let _ = existing.emit(EVENT_SETTINGS_NAVIGATE, tab);
+        }
+        let win_for_main = existing.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = win_for_main.unminimize();
+            let _ = win_for_main.show();
+            force_focus_window(&win_for_main);
+        });
+        return Ok(());
+    }
+
+    let url_path = match safe_tab.as_deref() {
+        Some(tab) => format!("index.html?view=settings&tab={tab}"),
+        None => "index.html?view=settings".to_string(),
+    };
+    let init_script = match safe_tab.as_deref() {
+        Some(tab) => format!(
+            "window.__OMNI_VIEW__ = \"settings\"; window.__OMNI_SETTINGS_TAB__ = {};",
+            serde_json::to_string(tab).unwrap_or_else(|_| "\"interaction\"".into())
+        ),
+        None => "window.__OMNI_VIEW__ = \"settings\";".to_string(),
+    };
+
+    let win =
+        WebviewWindowBuilder::new(app, SETTINGS_WINDOW_LABEL, WebviewUrl::App(url_path.into()))
+            .title("万能助手 · 设置")
+            .inner_size(880.0, 640.0)
+            .min_inner_size(720.0, 500.0)
+            .resizable(true)
+            .decorations(true)
+            .always_on_top(false)
+            .skip_taskbar(false)
+            .visible(false)
+            .center()
+            .focused(true)
+            .initialization_script(&init_script)
+            .build()
+            .map_err(|err| format!("创建设置窗口失败: {err}"))?;
+
+    let win_for_show = win.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = win_for_show.show();
+        force_focus_window(&win_for_show);
+    });
+    Ok(())
+}
+
+fn spawn_open_or_focus_settings_window(app: &AppHandle, initial_tab: Option<String>) {
+    hide_super_panel(app, false);
+    let app_clone = app.clone();
+    let state = Arc::clone(&app.state::<Arc<AppState>>());
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(err) = open_or_focus_settings_window_blocking(&app_clone, &state, initial_tab) {
+            tracing::error!("failed to open standalone settings window: {err}");
+            let _ = app_clone.emit(
+                EVENT_ACTION_TOAST,
+                ToastPayload {
+                    ok: false,
+                    message: err,
+                },
+            );
         }
     });
 }
 
 #[tauri::command]
-fn open_settings_window(app: AppHandle) {
-    open_or_focus_settings_window(&app);
+async fn open_settings_window(
+    app: AppHandle,
+    tab: Option<String>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    hide_super_panel(&app, false);
+    let app_clone = app.clone();
+    let state_clone = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        open_or_focus_settings_window_blocking(&app_clone, &state_clone, tab)
+    })
+    .await
+    .map_err(|e| format!("打开设置窗口任务中断: {e}"))?
 }
 
 #[tauri::command]
@@ -1670,14 +1768,30 @@ async fn probe_bridge_health(
 }
 
 #[tauri::command]
-fn install_context_menu() -> Result<ContextMenuStatus, String> {
+fn install_context_menu(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ContextMenuStatus, String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
-    platform::install_hkcu_context_menu(&exe.to_string_lossy())
+    let status = platform::install_hkcu_context_menu(&exe.to_string_lossy())?;
+    if let Ok(guard) = state.tray_toggles.lock() {
+        if let Some(items) = guard.as_ref() {
+            let _ = items.context_menu.set_checked(status.installed);
+        }
+    }
+    Ok(status)
 }
 
 #[tauri::command]
-fn uninstall_context_menu() -> Result<ContextMenuStatus, String> {
-    platform::uninstall_hkcu_context_menu()
+fn uninstall_context_menu(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ContextMenuStatus, String> {
+    let status = platform::uninstall_hkcu_context_menu()?;
+    if let Ok(guard) = state.tray_toggles.lock() {
+        if let Some(items) = guard.as_ref() {
+            let _ = items.context_menu.set_checked(status.installed);
+        }
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1717,11 +1831,76 @@ fn update_local_settings(
             Some(trimmed)
         };
     }
+    if let Some(prompts) = settings.ask_quick_prompts {
+        current.ask_quick_prompts = normalize_ask_quick_prompts(prompts);
+    }
+    if let Some(mode) = settings.ask_chip_click_mode {
+        current.ask_chip_click_mode = normalize_ask_chip_click_mode(&mode);
+    }
+    if let Some(target) = settings.ask_default_target {
+        let trimmed = target.trim().to_string();
+        current.ask_default_target = if trimmed.is_empty() {
+            "last_used".to_string()
+        } else {
+            trimmed
+        };
+    }
+    if let Some(last_target) = settings.ask_last_target_action_id {
+        let trimmed = last_target.trim().to_string();
+        current.ask_last_target_action_id = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+    }
 
     save_settings(&state.settings_path, &current)?;
     state
         .memory_keeper
         .set_idle_delay_secs(current.webview_low_memory_delay_secs);
+    let safe_view = current.to_safe_view();
+    let _ = app.emit(EVENT_SETTINGS_UPDATED, &safe_view);
+    Ok(safe_view)
+}
+
+#[tauri::command]
+fn update_ask_preferences(
+    app: AppHandle,
+    request: UpdateAskPreferencesRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<SafeLocalSettingsView, String> {
+    let mut current = state
+        .settings
+        .write()
+        .map_err(|_| "settings lock poisoned".to_string())?;
+
+    if request.reset_defaults {
+        current.ask_quick_prompts = default_ask_quick_prompts();
+    } else if let Some(prompts) = request.quick_prompts {
+        current.ask_quick_prompts = normalize_ask_quick_prompts(prompts);
+    }
+
+    if let Some(mode) = request.chip_click_mode {
+        current.ask_chip_click_mode = normalize_ask_chip_click_mode(&mode);
+    }
+    if let Some(target) = request.default_target {
+        let trimmed = target.trim().to_string();
+        current.ask_default_target = if trimmed.is_empty() {
+            "last_used".to_string()
+        } else {
+            trimmed
+        };
+    }
+    if let Some(last_target) = request.last_target_action_id {
+        let trimmed = last_target.trim().to_string();
+        current.ask_last_target_action_id = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+    }
+
+    save_settings(&state.settings_path, &current)?;
     let safe_view = current.to_safe_view();
     let _ = app.emit(EVENT_SETTINGS_UPDATED, &safe_view);
     Ok(safe_view)
@@ -1739,10 +1918,9 @@ async fn check_for_update_cmd(
     if info.has_update {
         if let Ok(guard) = state.tray_toggles.lock() {
             if let Some(items) = guard.as_ref() {
-                let _ = items.update_item.set_text(format!(
-                    "✨ 一键更新至 v{}（自动重启）",
-                    info.latest_version
-                ));
+                let _ = items
+                    .update_item
+                    .set_text(format!("✨ 更新至 v{}", info.latest_version));
             }
         }
         let _ = app.emit(EVENT_UPDATE_AVAILABLE, &info);
@@ -2575,26 +2753,18 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .map(|c| c.settings.clone())
         .unwrap_or_default();
     let autostart_now = platform::check_autostart_enabled();
+    let context_menu_now = platform::check_hkcu_context_menu_status().installed;
 
+    // 1) High-frequency core actions (top-level)
     let open_item = MenuItem::with_id(app, "open_panel", "打开超级面板", true, None::<&str>)?;
-    let open_settings_item =
-        MenuItem::with_id(app, "open_settings", "⚙ 打开设置...", true, None::<&str>)?;
-    let snip_item =
-        MenuItem::with_id(app, "start_snip", "智能吸框截图 / 贴图", true, None::<&str>)?;
-    let color_item = MenuItem::with_id(
-        app,
-        "start_eyedropper",
-        "屏幕放大镜取色",
-        true,
-        None::<&str>,
-    )?;
-    let edit_actions =
-        MenuItem::with_id(app, "edit_actions", "编辑 actions.yaml", true, None::<&str>)?;
+    let snip_item = MenuItem::with_id(app, "start_snip", "智能截图 / 贴图", true, None::<&str>)?;
+    let color_item = MenuItem::with_id(app, "start_eyedropper", "屏幕取色", true, None::<&str>)?;
 
+    // 2) Submenu: Quick Toggles (clean short labels, zero noisy developer notes)
     let toggle_radial = CheckMenuItem::with_id(
         app,
         "toggle_radial_mode",
-        "🎯 8 方向轮盘（右键/中键统一规则，关闭即切回老式面板）",
+        "8 方向轮盘",
         true,
         !init_settings
             .middle_button_mode
@@ -2607,7 +2777,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let toggle_compact_anchor = CheckMenuItem::with_id(
         app,
         "toggle_compact_anchor",
-        "⚡ 指针即首项·零距离紧凑面板（关闭即切回经典大面板）",
+        "紧凑面板（指针即首项）",
         true,
         !init_settings
             .panel_layout
@@ -2617,7 +2787,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let toggle_long_right = CheckMenuItem::with_id(
         app,
         "toggle_long_right_click",
-        "长按右键唤起（Raw Input + AHK 免改脚本共存）",
+        "长按右键唤起",
         true,
         init_settings.long_right_click_enabled,
         None::<&str>,
@@ -2633,7 +2803,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let toggle_double_ctrl = CheckMenuItem::with_id(
         app,
         "toggle_double_tap_ctrl",
-        "双击 Ctrl 唤起（默认关：注意与微信输入法 Ctrl 冲突）",
+        "双击 Ctrl 唤起",
         true,
         init_settings.double_tap_ctrl_enabled,
         None::<&str>,
@@ -2641,38 +2811,31 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let toggle_auto_hide = CheckMenuItem::with_id(
         app,
         "toggle_auto_hide_blur",
-        "点击窗口外自动关闭",
+        "失焦自动关闭",
         true,
         init_settings.auto_hide_on_blur,
         None::<&str>,
     )?;
+    let sub_sep_toggles_1 = PredefinedMenuItem::separator(app)?;
+    let sub_sep_toggles_2 = PredefinedMenuItem::separator(app)?;
+    let quick_toggles_submenu = Submenu::with_id_and_items(
+        app,
+        "submenu_quick_toggles",
+        "快捷开关",
+        true,
+        &[
+            &toggle_radial,
+            &toggle_compact_anchor,
+            &sub_sep_toggles_1,
+            &toggle_long_right,
+            &toggle_middle,
+            &toggle_double_ctrl,
+            &sub_sep_toggles_2,
+            &toggle_auto_hide,
+        ],
+    )?;
 
-    let update_item = MenuItem::with_id(
-        app,
-        "check_and_apply_update",
-        format!("✨ 检查并自动更新（当前 v{CURRENT_VERSION}）"),
-        true,
-        None::<&str>,
-    )?;
-    let is_elevated = platform::is_current_process_elevated();
-    let relaunch_admin = MenuItem::with_id(
-        app,
-        "relaunch_admin",
-        if is_elevated {
-            "🛡️ 当前已以管理员权限运行"
-        } else {
-            "🛡️ 以管理员权限重启（兼容管理员 AHK / 提权窗口）"
-        },
-        !is_elevated,
-        None::<&str>,
-    )?;
-    let create_start_menu = MenuItem::with_id(
-        app,
-        "create_start_menu",
-        "创建开始菜单快捷方式（支持开始搜索）",
-        true,
-        None::<&str>,
-    )?;
+    // 3) Submenu: System Maintenance (low-frequency utilities neatly tucked away)
     let toggle_autostart = CheckMenuItem::with_id(
         app,
         "toggle_autostart",
@@ -2681,50 +2844,93 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         autostart_now,
         None::<&str>,
     )?;
-    let install_ctx = MenuItem::with_id(
+    let toggle_context_menu = CheckMenuItem::with_id(
         app,
-        "install_context_menu",
-        "安装 Win10 右键菜单",
+        "toggle_context_menu",
+        "Win10 文件右键菜单",
+        true,
+        context_menu_now,
+        None::<&str>,
+    )?;
+    let create_start_menu = MenuItem::with_id(
+        app,
+        "create_start_menu",
+        "更新开始菜单快捷方式",
         true,
         None::<&str>,
     )?;
-    let uninstall_ctx = MenuItem::with_id(
+    let edit_actions = MenuItem::with_id(
         app,
-        "uninstall_context_menu",
-        "卸载 Win10 右键菜单",
+        "edit_actions",
+        "编辑动作配置 (actions.yaml)",
         true,
         None::<&str>,
     )?;
-    let probe_bridge = MenuItem::with_id(app, "probe_bridge", "重启桥接探测", true, None::<&str>)?;
+    let probe_bridge = MenuItem::with_id(
+        app,
+        "probe_bridge",
+        "重新探测 Obsidian 桥接",
+        true,
+        None::<&str>,
+    )?;
+    let is_elevated = platform::is_current_process_elevated();
+    let relaunch_admin = MenuItem::with_id(
+        app,
+        "relaunch_admin",
+        if is_elevated {
+            "当前已是管理员权限"
+        } else {
+            "以管理员权限重启"
+        },
+        !is_elevated,
+        None::<&str>,
+    )?;
+    let sub_sep_maint_1 = PredefinedMenuItem::separator(app)?;
+    let sub_sep_maint_2 = PredefinedMenuItem::separator(app)?;
+    let maintenance_submenu = Submenu::with_id_and_items(
+        app,
+        "submenu_maintenance",
+        "系统维护",
+        true,
+        &[
+            &toggle_autostart,
+            &toggle_context_menu,
+            &create_start_menu,
+            &sub_sep_maint_1,
+            &edit_actions,
+            &probe_bridge,
+            &sub_sep_maint_2,
+            &relaunch_admin,
+        ],
+    )?;
+
+    // 4) Settings, Update & Quit (top-level)
+    let open_settings_item =
+        MenuItem::with_id(app, "open_settings", "⚙ 打开设置...", true, None::<&str>)?;
+    let update_item = MenuItem::with_id(
+        app,
+        "check_and_apply_update",
+        format!("检查更新 (v{CURRENT_VERSION})"),
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出万能助手", true, None::<&str>)?;
+
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出万能助手", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
         &[
             &open_item,
-            &open_settings_item,
             &snip_item,
             &color_item,
-            &edit_actions,
             &sep1,
-            &toggle_radial,
-            &toggle_compact_anchor,
-            &toggle_long_right,
-            &toggle_middle,
-            &toggle_double_ctrl,
-            &toggle_auto_hide,
+            &quick_toggles_submenu,
+            &maintenance_submenu,
+            &open_settings_item,
             &sep2,
             &update_item,
-            &relaunch_admin,
-            &create_start_menu,
-            &toggle_autostart,
-            &install_ctx,
-            &uninstall_ctx,
-            &probe_bridge,
-            &sep3,
             &quit_item,
         ],
     )?;
@@ -2738,6 +2944,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             double_tap_ctrl: toggle_double_ctrl,
             auto_hide_blur: toggle_auto_hide,
             autostart: toggle_autostart,
+            context_menu: toggle_context_menu,
             update_item,
         });
     }
@@ -2769,7 +2976,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "open_settings" => {
-                open_or_focus_settings_window(app);
+                spawn_open_or_focus_settings_window(app, None);
             }
             "start_snip" => {
                 let app_clone = app.clone();
@@ -3076,31 +3283,35 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 };
                 let _ = app.emit(EVENT_ACTION_TOAST, toast);
             }
-            "install_context_menu" => {
-                let res = std::env::current_exe()
-                    .map_err(|e| e.to_string())
-                    .and_then(|exe| platform::install_hkcu_context_menu(&exe.to_string_lossy()));
-                let toast = match res {
-                    Ok(_) => ToastPayload {
-                        ok: true,
-                        message: "已安装 Win10 原生 HKCU 级联右键菜单（免管理员）".into(),
-                    },
-                    Err(e) => ToastPayload {
-                        ok: false,
-                        message: format!("安装右键菜单失败: {e}"),
-                    },
+            "toggle_context_menu" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let currently_installed = platform::check_hkcu_context_menu_status().installed;
+                let res = if currently_installed {
+                    platform::uninstall_hkcu_context_menu()
+                } else {
+                    std::env::current_exe()
+                        .map_err(|e| e.to_string())
+                        .and_then(|exe| platform::install_hkcu_context_menu(&exe.to_string_lossy()))
                 };
-                let _ = app.emit(EVENT_ACTION_TOAST, toast);
-            }
-            "uninstall_context_menu" => {
-                let toast = match platform::uninstall_hkcu_context_menu() {
-                    Ok(_) => ToastPayload {
-                        ok: true,
-                        message: "已干净卸载 Win10 原生 HKCU 右键菜单".into(),
-                    },
+                let toast = match res {
+                    Ok(status) => {
+                        if let Ok(guard) = state.tray_toggles.lock() {
+                            if let Some(items) = guard.as_ref() {
+                                let _ = items.context_menu.set_checked(status.installed);
+                            }
+                        }
+                        ToastPayload {
+                            ok: true,
+                            message: if status.installed {
+                                "已安装 Win10 原生 HKCU 级联右键菜单（免管理员）".into()
+                            } else {
+                                "已干净卸载 Win10 原生 HKCU 右键菜单".into()
+                            },
+                        }
+                    }
                     Err(e) => ToastPayload {
                         ok: false,
-                        message: format!("卸载右键菜单失败: {e}"),
+                        message: format!("切换右键菜单失败: {e}"),
                     },
                 };
                 let _ = app.emit(EVENT_ACTION_TOAST, toast);
@@ -3250,6 +3461,7 @@ pub fn run() {
         auto_hide_on_blur: AtomicBool::new(initial_auto_hide),
         latest_update: RwLock::new(None),
         tray_toggles: Mutex::new(None),
+        settings_window_lock: Mutex::new(()),
     });
 
     let app_state_for_setup = Arc::clone(&state);
@@ -3563,7 +3775,7 @@ pub fn run() {
                                 if let Ok(guard) = state_for_upd.tray_toggles.lock() {
                                     if let Some(items) = guard.as_ref() {
                                         let _ = items.update_item.set_text(format!(
-                                            "✨ 一键更新至 v{}（自动重启）",
+                                            "✨ 更新至 v{}",
                                             info.latest_version
                                         ));
                                     }
@@ -3634,6 +3846,7 @@ pub fn run() {
             uninstall_context_menu,
             get_context_menu_status,
             update_local_settings,
+            update_ask_preferences,
             check_for_update_cmd,
             apply_update_cmd,
             discover_obsidian_vaults_cmd,
@@ -3671,4 +3884,75 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running OmniAssistant Tauri application");
+}
+
+#[cfg(test)]
+mod lib_tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_default_json_authorizes_all_runtime_window_labels() {
+        let cap_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json");
+        let raw = fs::read_to_string(&cap_path).expect("capabilities/default.json must exist");
+        let json: serde_json::Value =
+            serde_json::from_str(&raw).expect("capabilities/default.json must be valid JSON");
+
+        let windows: Vec<&str> = json["windows"]
+            .as_array()
+            .expect("windows array required")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+
+        for required in [
+            SUPER_PANEL_LABEL,
+            RADIAL_MENU_LABEL,
+            SETTINGS_WINDOW_LABEL,
+            SNIP_OVERLAY_LABEL,
+            EYEDROPPER_OVERLAY_LABEL,
+            "pin-*",
+        ] {
+            assert!(
+                windows.contains(&required),
+                "capabilities/default.json is missing window label: {required}"
+            );
+        }
+
+        let perms: Vec<&str> = json["permissions"]
+            .as_array()
+            .expect("permissions array required")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for required_perm in [
+            "core:default",
+            "core:event:default",
+            "core:window:allow-show",
+            "core:window:allow-hide",
+            "core:window:allow-close",
+            "core:window:allow-unminimize",
+            "core:window:allow-set-focus",
+        ] {
+            assert!(
+                perms.contains(&required_perm),
+                "capabilities/default.json is missing permission: {required_perm}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_settings_tab_allows_known_tabs_and_rejects_invalid() {
+        for valid in [
+            "interaction",
+            "search_url",
+            "ask_prompts",
+            "obsidian",
+            "system",
+            "  ASK_PROMPTS ",
+        ] {
+            assert!(sanitize_settings_tab(Some(valid.into())).is_some());
+        }
+        assert_eq!(sanitize_settings_tab(Some("unknown".into())), None);
+        assert_eq!(sanitize_settings_tab(None), None);
+    }
 }

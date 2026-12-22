@@ -8,11 +8,28 @@ import { RadialMenu } from "./components/RadialMenu";
 import { SettingsWindow } from "./components/SettingsWindow";
 import { SnipOverlay } from "./components/SnipOverlay";
 
+import type { SettingsTabId } from "./components/SetupUpdatePanel";
+
 declare global {
   interface Window {
     __OMNI_VIEW__?: string;
     __OMNI_PIN_ID__?: string;
+    __OMNI_SETTINGS_TAB__?: string;
   }
+}
+
+const VALID_SETTINGS_TABS: readonly SettingsTabId[] = [
+  "interaction",
+  "search_url",
+  "ask_prompts",
+  "obsidian",
+  "system",
+];
+
+function parseSettingsTab(raw: string | null | undefined): SettingsTabId | undefined {
+  if (!raw) return undefined;
+  const norm = raw.trim().toLowerCase() as SettingsTabId;
+  return VALID_SETTINGS_TABS.includes(norm) ? norm : undefined;
 }
 
 function resolveRootView(): React.ReactElement {
@@ -21,7 +38,8 @@ function resolveRootView(): React.ReactElement {
   const view = window.__OMNI_VIEW__ ?? params.get("view") ?? hash.split("/")[0] ?? "super-panel";
 
   if (view === "settings") {
-    return <SettingsWindow />;
+    const tab = parseSettingsTab(window.__OMNI_SETTINGS_TAB__ ?? params.get("tab"));
+    return <SettingsWindow initialTab={tab} />;
   }
   if (view === "radial-menu") {
     return <RadialMenu />;

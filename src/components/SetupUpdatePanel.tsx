@@ -1,15 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  composeAskPayload,
+  createQuickPrompt,
+  DEFAULT_ASK_QUICK_PROMPTS,
+  deleteQuickPrompt,
+  moveQuickPrompt,
+  updateQuickPrompt,
+} from "../lib/askPrompts";
 import type { OmniBridgeApi } from "../lib/tauriBridge";
 import type {
   ActionsConfig,
+  AskQuickPrompt,
   ContextMenuStatus,
   LocalSettings,
   ObsidianVaultInfo,
+  UpdateAskPreferencesRequest,
   UpdateCheckResult,
   UpdateProgressEvent,
 } from "../types/protocol";
 
-export type SettingsTabId = "interaction" | "search_url" | "obsidian" | "system";
+export type SettingsTabId = "interaction" | "search_url" | "ask_prompts" | "obsidian" | "system";
 
 interface SetupUpdatePanelProps {
   api: OmniBridgeApi;
@@ -39,6 +49,7 @@ interface SetupUpdatePanelProps {
 const NAV_ITEMS: Array<{ id: SettingsTabId; icon: string; label: string; desc: string }> = [
   { id: "interaction", icon: "🎯", label: "交互与轮盘", desc: "右键 / 中键 / 侧键与面板" },
   { id: "search_url", icon: "🔍", label: "搜索与 URL", desc: "短/长 URL 与浏览器" },
+  { id: "ask_prompts", icon: "💬", label: "补充提问", desc: "快捷模板增删改与偏好" },
   { id: "obsidian", icon: "🔌", label: "Obsidian 插件", desc: "仓库扫描与一键同步" },
   { id: "system", icon: "✨", label: "更新与系统", desc: "自动更新、外观与权限" },
 ];
@@ -84,9 +95,71 @@ export function SetupUpdatePanel({
 
   const [customBrowserInput, setCustomBrowserInput] = useState(settings.urlBrowserPath ?? "");
 
+  // Ask Quick Prompts inline editor state
+  const [promptEditor, setPromptEditor] = useState<
+    { mode: "add"; label: string; prompt: string } | { mode: "edit"; id: string; label: string; prompt: string } | null
+  >(null);
+  const [confirmResetPrompts, setConfirmResetPrompts] = useState(false);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
   useEffect(() => {
     setCustomBrowserInput(settings.urlBrowserPath ?? "");
   }, [settings.urlBrowserPath]);
+
+  useEffect(() => {
+    if (!confirmResetPrompts) return;
+    const t = window.setTimeout(() => setConfirmResetPrompts(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [confirmResetPrompts]);
+
+  const askQuickPrompts: AskQuickPrompt[] =
+    settings.askQuickPrompts !== undefined ? settings.askQuickPrompts : DEFAULT_ASK_QUICK_PROMPTS;
+  const askChipClickMode: "send" | "fill" =
+    settings.askChipClickMode === "fill" ? "fill" : "send";
+  const askDefaultTarget = settings.askDefaultTarget ?? "last_used";
+
+  const askTargetOptions = useMemo(
+    () =>
+      actionsConfig.actions.filter(
+        (a) => a.enabled !== false && (a.kind === "url" || a.kind === "url_multi"),
+      ),
+    [actionsConfig.actions],
+  );
+
+  const handleSaveAskPrefs = async (
+    req: UpdateAskPreferencesRequest,
+    okMsg = "补充提问设置已保存",
+  ) => {
+    try {
+      const saved = await api.updateAskPreferences(req);
+      onSettingsChanged(saved);
+      onToast(true, okMsg);
+    } catch (err) {
+      onToast(false, `保存补充提问设置失败: ${String(err)}`);
+    }
+  };
+
+  const handleSavePromptEditor = async () => {
+    if (!promptEditor) return;
+    if (!promptEditor.label.trim() && !promptEditor.prompt.trim()) return;
+    const next =
+      promptEditor.mode === "add"
+        ? createQuickPrompt(askQuickPrompts, promptEditor.label, promptEditor.prompt)
+        : updateQuickPrompt(
+            askQuickPrompts,
+            promptEditor.id,
+            promptEditor.label,
+            promptEditor.prompt,
+          );
+    await handleSaveAskPrefs(
+      { quickPrompts: next },
+      promptEditor.mode === "add" ? "已新增快捷提问项" : "已保存快捷提问修改",
+    );
+    setPromptEditor(null);
+  };
 
   useEffect(() => {
     if (activeTab !== "obsidian") return;
@@ -736,7 +809,310 @@ export function SetupUpdatePanel({
           </div>
         )}
 
-        {/* TAB 3: Obsidian Plugin Sync */}
+        {/* TAB 3: Ask Quick Prompts Management */}
+        {activeTab === "ask_prompts" && (
+          <div className="settings-page" data-testid="settings-ask-prompts-page">
+            <header className="settings-page-header">
+              <h2>补充提问与快捷模板</h2>
+              <p>
+                自由新增、编辑、排序或删除全部快捷提问项（包括默认项），与「补充提问」面板实时同步生效。
+              </p>
+            </header>
+
+            <div className="settings-section-label">效率偏好</div>
+            <div className="settings-group">
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">点击快捷项默认行为</div>
+                  <div className="setting-row-desc">
+                    按住 Shift + 点击可随时临时切换另一种方式；键盘 Alt+1~9 可直触前 9 项
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <div className="seg-group" role="group" aria-label="快捷项点击方式">
+                    <button
+                      type="button"
+                      data-testid="settings-ask-mode-send"
+                      className={`seg-btn ${askChipClickMode === "send" ? "is-active" : ""}`}
+                      onClick={() =>
+                        void handleSaveAskPrefs(
+                          { chipClickMode: "send" },
+                          "快捷项已设为「点即直发」",
+                        )
+                      }
+                    >
+                      ⚡ 点即直发（推荐）
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="settings-ask-mode-fill"
+                      className={`seg-btn ${askChipClickMode === "fill" ? "is-active" : ""}`}
+                      onClick={() =>
+                        void handleSaveAskPrefs(
+                          { chipClickMode: "fill" },
+                          "快捷项已设为「点即填入微调」",
+                        )
+                      }
+                    >
+                      📝 点即填入
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">默认目标 AI 引擎</div>
+                  <div className="setting-row-desc">
+                    打开「补充提问」时默认选中的引擎；选「跟随上次使用」可自动记住你刚切换过的引擎
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <select
+                    className="settings-select is-wide"
+                    data-testid="select-ask-default-target"
+                    value={askDefaultTarget}
+                    onChange={(e) =>
+                      void handleSaveAskPrefs(
+                        { defaultTarget: e.target.value },
+                        "已更新补充提问默认目标引擎",
+                      )
+                    }
+                  >
+                    <option value="last_used">跟随上次使用（推荐）</option>
+                    {askTargetOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-section-bar">
+              <span className="settings-section-label">
+                快捷提问模板（{askQuickPrompts.length} 项 · Alt+1~9 速发）
+              </span>
+              <div className="settings-section-actions">
+                <button
+                  type="button"
+                  className={`btn-secondary ${confirmResetPrompts ? "is-danger-confirm" : ""}`}
+                  data-testid="settings-ask-reset-btn"
+                  onClick={() => {
+                    if (!confirmResetPrompts) {
+                      setConfirmResetPrompts(true);
+                      return;
+                    }
+                    setConfirmResetPrompts(false);
+                    setPromptEditor(null);
+                    void handleSaveAskPrefs({ resetDefaults: true }, "已恢复默认 6 条快捷提问");
+                  }}
+                >
+                  {confirmResetPrompts ? "确认恢复默认 6 项？" : "↺ 恢复默认"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  data-testid="settings-ask-add-btn"
+                  onClick={() => setPromptEditor({ mode: "add", label: "", prompt: "" })}
+                >
+                  + 新增快捷提问
+                </button>
+              </div>
+            </div>
+
+            {promptEditor && (
+              <div className="settings-group settings-group-pad settings-prompt-editor" data-testid="settings-ask-editor">
+                <div className="settings-prompt-editor-head">
+                  <strong>{promptEditor.mode === "add" ? "新增快捷提问" : "编辑快捷提问"}</strong>
+                  <button
+                    type="button"
+                    className="btn-link"
+                    onClick={() =>
+                      setPromptEditor({
+                        ...promptEditor,
+                        prompt: promptEditor.prompt.includes("{{text}}")
+                          ? promptEditor.prompt
+                          : `${promptEditor.prompt}${promptEditor.prompt ? " " : ""}{{text}}`,
+                      })
+                    }
+                  >
+                    + 插入 {"{{text}}"} 占位符
+                  </button>
+                </div>
+
+                <label className="settings-stack-field">
+                  <span>快捷名称（显示在按钮上）</span>
+                  <input
+                    type="text"
+                    className="settings-input is-full"
+                    data-testid="settings-ask-editor-label"
+                    placeholder="例如：架构评审 / 翻译成地道英文 / 提炼行动清单"
+                    value={promptEditor.label}
+                    onChange={(e) =>
+                      setPromptEditor({ ...promptEditor, label: e.target.value })
+                    }
+                  />
+                </label>
+
+                <label className="settings-stack-field">
+                  <span>提问模板 / 前缀</span>
+                  <textarea
+                    className="settings-textarea"
+                    data-testid="settings-ask-editor-prompt"
+                    rows={3}
+                    placeholder="输入发给 AI 的固定指令；可选用 {{text}} 指定选中内容插入位置，留空默认附在末尾"
+                    value={promptEditor.prompt}
+                    onChange={(e) =>
+                      setPromptEditor({ ...promptEditor, prompt: e.target.value })
+                    }
+                  />
+                </label>
+
+                {promptEditor.prompt.trim() && (
+                  <div className="settings-prompt-preview">
+                    <span className="settings-prompt-preview-tag">拼合预览</span>
+                    <pre className="settings-prompt-preview-body">
+                      {composeAskPayload(promptEditor.prompt, "Rust 所有权与借用")}
+                    </pre>
+                  </div>
+                )}
+
+                <div className="settings-action-footer">
+                  <span className="setting-row-desc">保存后立即同步至超级面板，重启保留</span>
+                  <div className="ask-footer-btns">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setPromptEditor(null)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      data-testid="settings-ask-editor-save"
+                      disabled={!promptEditor.label.trim() && !promptEditor.prompt.trim()}
+                      onClick={() => void handleSavePromptEditor()}
+                    >
+                      保存模板
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="settings-group" data-testid="settings-ask-list">
+              {askQuickPrompts.length === 0 ? (
+                <div className="settings-empty-prompts">
+                  <p>当前没有任何快捷提问项。</p>
+                  <div className="ask-footer-btns">
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => setPromptEditor({ mode: "add", label: "", prompt: "" })}
+                    >
+                      + 新增第一条
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        void handleSaveAskPrefs({ resetDefaults: true }, "已恢复默认 6 条快捷提问")
+                      }
+                    >
+                      ↺ 恢复默认 6 项
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                askQuickPrompts.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="setting-row settings-prompt-row"
+                    data-testid={`settings-ask-row-${item.id}`}
+                  >
+                    <div className="settings-prompt-main">
+                      <div className="settings-prompt-title-line">
+                        <span className="settings-shortcut-badge">
+                          {idx < 9 ? `Alt+${idx + 1}` : `#${idx + 1}`}
+                        </span>
+                        <span className="setting-row-title">{item.label}</span>
+                      </div>
+                      <div className="settings-prompt-body">{item.prompt}</div>
+                    </div>
+                    <div className="setting-row-control settings-prompt-actions">
+                      <button
+                        type="button"
+                        className="ask-icon-btn"
+                        data-testid={`settings-ask-up-${item.id}`}
+                        disabled={idx === 0}
+                        title="上移"
+                        onClick={() =>
+                          void handleSaveAskPrefs(
+                            { quickPrompts: moveQuickPrompt(askQuickPrompts, item.id, "up") },
+                            "已调整快捷项顺序",
+                          )
+                        }
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="ask-icon-btn"
+                        data-testid={`settings-ask-down-${item.id}`}
+                        disabled={idx === askQuickPrompts.length - 1}
+                        title="下移"
+                        onClick={() =>
+                          void handleSaveAskPrefs(
+                            { quickPrompts: moveQuickPrompt(askQuickPrompts, item.id, "down") },
+                            "已调整快捷项顺序",
+                          )
+                        }
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        data-testid={`settings-ask-edit-${item.id}`}
+                        onClick={() =>
+                          setPromptEditor({
+                            mode: "edit",
+                            id: item.id,
+                            label: item.label,
+                            prompt: item.prompt,
+                          })
+                        }
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary is-danger-outline"
+                        data-testid={`settings-ask-del-${item.id}`}
+                        onClick={() => {
+                          if (promptEditor?.mode === "edit" && promptEditor.id === item.id) {
+                            setPromptEditor(null);
+                          }
+                          void handleSaveAskPrefs(
+                            { quickPrompts: deleteQuickPrompt(askQuickPrompts, item.id) },
+                            `已删除「${item.label}」`,
+                          );
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: Obsidian Plugin Sync */}
         {activeTab === "obsidian" && (
           <div className="settings-page" data-testid="settings-obsidian-page">
             <header className="settings-page-header">

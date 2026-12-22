@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { DEFAULT_ASK_QUICK_PROMPTS } from "../lib/askPrompts";
 import type { OmniBridgeApi } from "../lib/tauriBridge";
 import type { ActionExecutionResult, BootstrapState } from "../types/protocol";
 
@@ -103,6 +104,11 @@ export function makeMockApi(
       enableWebviewLowMemory: false,
       webviewLowMemoryDelaySecs: 60,
       extraTerminalBlacklist: [],
+      urlBrowser: "system",
+      urlBrowserPath: "",
+      askQuickPrompts: DEFAULT_ASK_QUICK_PROMPTS,
+      askChipClickMode: "send",
+      askDefaultTarget: "last_used",
     },
     homeDir: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant",
     actionsPath: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant\\actions.yaml",
@@ -154,6 +160,19 @@ export function makeMockApi(
       missingRoots: ["Software\\Classes\\*\\shell\\OmniAssistant"],
     }),
     updateLocalSettings: vi.fn().mockImplementation(async (s) => s),
+    updateAskPreferences: vi.fn().mockImplementation(async (req) => ({
+      ...bootstrap.settings,
+      ...(req.resetDefaults
+        ? { askQuickPrompts: DEFAULT_ASK_QUICK_PROMPTS }
+        : req.quickPrompts !== undefined
+          ? { askQuickPrompts: req.quickPrompts }
+          : {}),
+      ...(req.chipClickMode !== undefined ? { askChipClickMode: req.chipClickMode } : {}),
+      ...(req.defaultTarget !== undefined ? { askDefaultTarget: req.defaultTarget } : {}),
+      ...(req.lastTargetActionId !== undefined
+        ? { askLastTargetActionId: req.lastTargetActionId }
+        : {}),
+    })),
     checkForUpdate: vi.fn().mockResolvedValue({
       currentVersion: "0.1.3",
       latestVersion: "0.1.4",
@@ -329,6 +348,7 @@ export function makeMockApi(
     onRadialClose: vi.fn().mockResolvedValue(() => {}),
     onActionsUpdated: vi.fn().mockResolvedValue(() => {}),
     onSettingsUpdated: vi.fn().mockResolvedValue(() => {}),
+    onSettingsNavigate: vi.fn().mockResolvedValue(() => {}),
     onActionsError: vi.fn().mockResolvedValue(() => {}),
     onBridgeUpdated: vi.fn().mockResolvedValue(() => {}),
     onActionToast: vi.fn().mockResolvedValue(() => {}),

@@ -230,6 +230,20 @@ export interface ContextMenuStatus {
   missingRoots: string[];
 }
 
+export interface AskQuickPrompt {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface UpdateAskPreferencesRequest {
+  quickPrompts?: AskQuickPrompt[];
+  resetDefaults?: boolean;
+  chipClickMode?: "send" | "fill";
+  defaultTarget?: string;
+  lastTargetActionId?: string;
+}
+
 export interface LocalSettings {
   theme: "system" | "light" | "dark";
   vaultPath?: string;
@@ -253,6 +267,10 @@ export interface LocalSettings {
   pluginSourceLocation?: string;
   pluginSourceHasToken?: boolean;
   pluginSourceAutoSync?: boolean;
+  askQuickPrompts?: AskQuickPrompt[];
+  askChipClickMode?: "send" | "fill" | string;
+  askDefaultTarget?: string;
+  askLastTargetActionId?: string;
 }
 
 export interface UpdateCheckResult {
