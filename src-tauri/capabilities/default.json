@@ -1,14 +1,19 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for OmniAssistant super panel, radial menu, standalone settings window, snip overlay, eyedropper overlay, and pin windows",
+  "description": "Default capabilities for OmniAssistant super panel, radial menu, standalone settings window, snip overlay, eyedropper overlay, pin windows, quick-search popup bar, and OCR/QR side tool popup",
   "windows": [
     "super-panel",
     "radial-menu",
     "settings",
     "snip-overlay",
     "eyedropper-overlay",
-    "pin-*"
+    "pin-*",
+    "quick-popup-bar",
+    "tool-result-popup"
+  ],
+  "webviews": [
+    "quick-popup-web-bar"
   ],
   "permissions": [
     "core:default",

@@ -48,6 +48,14 @@ const DEFAULT_PREVIEW_SETTINGS: LocalSettings = {
   askQuickPrompts: DEFAULT_ASK_QUICK_PROMPTS,
   askChipClickMode: "send",
   askDefaultTarget: "last_used",
+  urlOpenContainer: "tab",
+  quickPopupEngine: "browser_app",
+  quickPopupWidth: 540,
+  quickPopupHeight: 640,
+  ocrPopupMode: "side_popup",
+  ocrAutoCopy: false,
+  ocrPopupWidth: 420,
+  ocrPopupHeight: 340,
 };
 
 interface SettingsWindowProps {
@@ -65,7 +73,7 @@ const VALID_TABS: readonly SettingsTabId[] = [
 
 export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowProps) {
   const api = useMemo(() => injectedApi ?? createTauriBridgeApi(), [injectedApi]);
-  const [appVersion, setAppVersion] = useState("0.2.4");
+  const [appVersion, setAppVersion] = useState("0.2.5");
   const [activeTabOverride, setActiveTabOverride] = useState<SettingsTabId | undefined>(initialTab);
   const [actionsConfig, setActionsConfig] = useState<ActionsConfig>(DEFAULT_PREVIEW_ACTIONS);
   const [settings, setSettings] = useState<LocalSettings>(DEFAULT_PREVIEW_SETTINGS);

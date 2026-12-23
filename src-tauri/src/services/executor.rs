@@ -39,12 +39,23 @@ pub struct ExecuteActionRequest {
     pub copy_and_open_base_url: bool,
     #[serde(default)]
     pub skip_ask_compose: bool,
+    /// Optional one-shot container override: `"tab"` | `"popup"` (defaults to `LocalSettings.url_open_container`).
+    #[serde(default)]
+    pub open_container_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActionExecutionResult {
     OpenedUrls {
+        urls: Vec<String>,
+        message: String,
+    },
+    OpenQuickPopup {
+        #[serde(rename = "actionId")]
+        action_id: String,
+        #[serde(rename = "actionName")]
+        action_name: String,
         urls: Vec<String>,
         message: String,
     },
@@ -282,6 +293,19 @@ pub async fn execute_action(
         .or(context.url.as_deref())
         .unwrap_or("");
 
+    let use_quick_popup = match req
+        .open_container_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(ov) => ov.eq_ignore_ascii_case("popup"),
+        None => local_settings
+            .url_open_container
+            .trim()
+            .eq_ignore_ascii_case("popup"),
+    };
+
     match action.kind {
         ActionKind::Url => execute_single_url(
             action,
@@ -292,6 +316,7 @@ pub async fn execute_action(
             config.settings.url_overflow_policy.as_str(),
             local_settings.url_browser.as_str(),
             local_settings.url_browser_path.as_deref(),
+            use_quick_popup,
             req.force_truncate_url,
             req.copy_and_open_base_url,
             req.skip_ask_compose,
@@ -305,6 +330,7 @@ pub async fn execute_action(
             config.settings.url_overflow_policy.as_str(),
             local_settings.url_browser.as_str(),
             local_settings.url_browser_path.as_deref(),
+            use_quick_popup,
             req.force_truncate_url,
             req.copy_and_open_base_url,
             req.skip_ask_compose,
@@ -540,6 +566,7 @@ fn execute_single_url(
     overflow_policy: &str,
     url_browser: &str,
     url_browser_path: Option<&str>,
+    use_quick_popup: bool,
     force_truncate: bool,
     copy_and_open_base: bool,
     skip_ask_compose: bool,
@@ -550,6 +577,33 @@ fn execute_single_url(
             message: format!("动作 {} 缺少 template 配置", action.id),
             copied_text: None,
         };
+    };
+
+    let deliver_single = |target_url: String, msg: String| -> ActionExecutionResult {
+        if use_quick_popup {
+            ActionExecutionResult::OpenQuickPopup {
+                action_id: action.id.clone(),
+                action_name: action.name.clone(),
+                urls: vec![target_url],
+                message: msg,
+            }
+        } else {
+            match platform::open_external_url_with_browser(
+                &target_url,
+                url_browser,
+                url_browser_path,
+            ) {
+                Ok(()) => ActionExecutionResult::OpenedUrls {
+                    urls: vec![target_url],
+                    message: msg,
+                },
+                Err(e) => ActionExecutionResult::Message {
+                    ok: false,
+                    message: format!("打开浏览器失败: {e}"),
+                    copied_text: None,
+                },
+            }
+        }
     };
 
     let is_text_search = template_uses_text(template);
@@ -563,21 +617,10 @@ fn execute_single_url(
         if !skip_ask_compose && url_open_mode.eq_ignore_ascii_case("copy_and_open_base") {
             let base_url = base_url_for_template(template);
             let _ = platform::write_clipboard_text(text);
-            return match platform::open_external_url_with_browser(
-                &base_url,
-                url_browser,
-                url_browser_path,
-            ) {
-                Ok(()) => ActionExecutionResult::OpenedUrls {
-                    urls: vec![base_url],
-                    message: format!("已复制内容并打开 {} 空白页，直接 Ctrl+V 粘贴", action.name),
-                },
-                Err(e) => ActionExecutionResult::Message {
-                    ok: false,
-                    message: format!("打开浏览器失败: {e}"),
-                    copied_text: None,
-                },
-            };
+            return deliver_single(
+                base_url,
+                format!("已复制内容并打开 {} 空白页，直接 Ctrl+V 粘贴", action.name),
+            );
         }
     }
 
@@ -595,19 +638,14 @@ fn execute_single_url(
         || (!force_truncate && overflow_policy.eq_ignore_ascii_case("copy_and_open_base"));
 
     match outcome {
-        UrlExpansionOutcome::Ready { url, .. } => {
-            match platform::open_external_url_with_browser(&url, url_browser, url_browser_path) {
-                Ok(()) => ActionExecutionResult::OpenedUrls {
-                    urls: vec![url],
-                    message: format!("已打开 {}", action.name),
-                },
-                Err(e) => ActionExecutionResult::Message {
-                    ok: false,
-                    message: format!("打开浏览器失败: {e}"),
-                    copied_text: None,
-                },
-            }
-        }
+        UrlExpansionOutcome::Ready { url, .. } => deliver_single(
+            url,
+            if use_quick_popup {
+                format!("已在旁边小弹窗打开 {}", action.name)
+            } else {
+                format!("已打开 {}", action.name)
+            },
+        ),
         UrlExpansionOutcome::ExceedsLimit {
             ref truncated_url,
             ref base_url,
@@ -615,44 +653,22 @@ fn execute_single_url(
             ..
         } => {
             if effective_truncate {
-                match platform::open_external_url_with_browser(
-                    truncated_url,
-                    url_browser,
-                    url_browser_path,
-                ) {
-                    Ok(()) => ActionExecutionResult::OpenedUrls {
-                        urls: vec![truncated_url.clone()],
-                        message: format!(
-                            "文本超长已按偏好截断至前 {truncated_chars} 字打开 {}（可在设置修改）",
-                            action.name
-                        ),
-                    },
-                    Err(e) => ActionExecutionResult::Message {
-                        ok: false,
-                        message: format!("打开浏览器失败: {e}"),
-                        copied_text: None,
-                    },
-                }
+                deliver_single(
+                    truncated_url.clone(),
+                    format!(
+                        "文本超长已按偏好截断至前 {truncated_chars} 字打开 {}（可在设置修改）",
+                        action.name
+                    ),
+                )
             } else if effective_copy_open {
                 let _ = platform::write_clipboard_text(text);
-                match platform::open_external_url_with_browser(
-                    base_url,
-                    url_browser,
-                    url_browser_path,
-                ) {
-                    Ok(()) => ActionExecutionResult::OpenedUrls {
-                        urls: vec![base_url.clone()],
-                        message: format!(
-                            "已按偏好复制全文并打开 {}，直接 Ctrl+V 粘贴（可在设置修改）",
-                            action.name
-                        ),
-                    },
-                    Err(e) => ActionExecutionResult::Message {
-                        ok: false,
-                        message: format!("打开浏览器失败: {e}"),
-                        copied_text: None,
-                    },
-                }
+                deliver_single(
+                    base_url.clone(),
+                    format!(
+                        "已按偏好复制全文并打开 {}，直接 Ctrl+V 粘贴（可在设置修改）",
+                        action.name
+                    ),
+                )
             } else {
                 ActionExecutionResult::UrlLengthExceeded {
                     action_id: action.id.clone(),
@@ -674,6 +690,7 @@ fn execute_multi_url(
     overflow_policy: &str,
     url_browser: &str,
     url_browser_path: Option<&str>,
+    use_quick_popup: bool,
     force_truncate: bool,
     copy_and_open_base: bool,
     skip_ask_compose: bool,
@@ -686,6 +703,30 @@ fn execute_multi_url(
         };
     };
 
+    let deliver_multi = |urls: Vec<String>, msg: String| -> ActionExecutionResult {
+        if use_quick_popup {
+            ActionExecutionResult::OpenQuickPopup {
+                action_id: action.id.clone(),
+                action_name: action.name.clone(),
+                urls,
+                message: msg,
+            }
+        } else {
+            for url in &urls {
+                if let Err(e) =
+                    platform::open_external_url_with_browser(url, url_browser, url_browser_path)
+                {
+                    return ActionExecutionResult::Message {
+                        ok: false,
+                        message: format!("并发打开 URL 失败: {e}"),
+                        copied_text: None,
+                    };
+                }
+            }
+            ActionExecutionResult::OpenedUrls { message: msg, urls }
+        }
+    };
+
     let any_text_search = templates.iter().any(|t| template_uses_text(t));
     if any_text_search && !force_truncate && !copy_and_open_base && !skip_ask_compose {
         if url_open_mode.eq_ignore_ascii_case("ask_compose") {
@@ -696,28 +737,18 @@ fn execute_multi_url(
         }
         if url_open_mode.eq_ignore_ascii_case("copy_and_open_base") {
             let _ = platform::write_clipboard_text(text);
-            let mut base_urls = Vec::with_capacity(templates.len());
-            for tpl in templates {
-                let u = base_url_for_template(tpl);
-                if let Err(e) =
-                    platform::open_external_url_with_browser(&u, url_browser, url_browser_path)
-                {
-                    return ActionExecutionResult::Message {
-                        ok: false,
-                        message: format!("并发打开 URL 失败: {e}"),
-                        copied_text: None,
-                    };
-                }
-                base_urls.push(u);
-            }
-            return ActionExecutionResult::OpenedUrls {
-                message: format!(
-                    "已复制内容并打开 {} 个空白页 ({})，直接 Ctrl+V 粘贴",
-                    base_urls.len(),
+            let base_urls: Vec<String> = templates
+                .iter()
+                .map(|tpl| base_url_for_template(tpl))
+                .collect();
+            let count = base_urls.len();
+            return deliver_multi(
+                base_urls,
+                format!(
+                    "已复制内容并打开 {count} 个空白页 ({})，直接 Ctrl+V 粘贴",
                     action.name
                 ),
-                urls: base_urls,
-            };
+            );
         }
     }
 
@@ -758,21 +789,15 @@ fn execute_multi_url(
         }
     }
 
-    for url in &urls_to_open {
-        if let Err(e) = platform::open_external_url_with_browser(url, url_browser, url_browser_path)
-        {
-            return ActionExecutionResult::Message {
-                ok: false,
-                message: format!("并发打开 URL 失败: {e}"),
-                copied_text: None,
-            };
-        }
-    }
-
-    ActionExecutionResult::OpenedUrls {
-        message: format!("已并发打开 {} 个页面 ({})", urls_to_open.len(), action.name),
-        urls: urls_to_open,
-    }
+    let count = urls_to_open.len();
+    deliver_multi(
+        urls_to_open,
+        if use_quick_popup {
+            format!("已在旁边小弹窗并发打开 {count} 个引擎 ({})", action.name)
+        } else {
+            format!("已并发打开 {count} 个页面 ({})", action.name)
+        },
+    )
 }
 
 fn execute_win_system(
@@ -1055,6 +1080,7 @@ mod tests {
                 force_truncate_url: false,
                 copy_and_open_base_url: false,
                 skip_ask_compose: false,
+                open_container_override: None,
             },
             &bridge,
             &local,
@@ -1082,6 +1108,7 @@ mod tests {
                 force_truncate_url: false,
                 copy_and_open_base_url: false,
                 skip_ask_compose: true,
+                open_container_override: None,
             },
             &bridge,
             &local,
@@ -1107,6 +1134,7 @@ mod tests {
                 force_truncate_url: false,
                 copy_and_open_base_url: false,
                 skip_ask_compose: false,
+                open_container_override: None,
             },
             &bridge,
             &local,
@@ -1119,5 +1147,141 @@ mod tests {
             }
             other => panic!("expected OpenedUrls(base_url), got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn url_open_container_defaults_to_tab_and_switches_to_quick_popup_for_single_and_multi() {
+        let cfg = default_actions_config();
+        let ctx = ContextPayload::from_text(
+            TriggerSource::LongRightClick,
+            CursorPos { x: 400, y: 300 },
+            "Tauri WebView2".into(),
+        );
+        let bridge = BridgeClient::new(std::env::temp_dir());
+
+        // 1. Default settings stay on "tab" (zero regression!)
+        let default_local = LocalSettings::default();
+        assert_eq!(default_local.url_open_container, "tab");
+        let res_tab = execute_action(
+            &cfg,
+            &ctx,
+            &ExecuteActionRequest {
+                action_id: "google-ai-search".into(),
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: false,
+                open_container_override: None,
+            },
+            &bridge,
+            &default_local,
+            None,
+        )
+        .await;
+        assert!(matches!(res_tab, ActionExecutionResult::OpenedUrls { .. }));
+
+        // 2. Switching to "popup" returns OpenQuickPopup for both single URL and dual-ai-compare
+        let popup_local = LocalSettings {
+            url_open_container: "popup".into(),
+            ..Default::default()
+        };
+
+        let res_popup_single = execute_action(
+            &cfg,
+            &ctx,
+            &ExecuteActionRequest {
+                action_id: "google-ai-search".into(),
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: false,
+                open_container_override: None,
+            },
+            &bridge,
+            &popup_local,
+            None,
+        )
+        .await;
+        match res_popup_single {
+            ActionExecutionResult::OpenQuickPopup {
+                action_id, urls, ..
+            } => {
+                assert_eq!(action_id, "google-ai-search");
+                assert_eq!(urls.len(), 1);
+                assert!(urls[0].contains("udm=50"));
+            }
+            other => panic!("expected OpenQuickPopup, got {other:?}"),
+        }
+
+        let res_popup_multi = execute_action(
+            &cfg,
+            &ctx,
+            &ExecuteActionRequest {
+                action_id: "dual-ai-compare".into(),
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: false,
+                open_container_override: None,
+            },
+            &bridge,
+            &popup_local,
+            None,
+        )
+        .await;
+        match res_popup_multi {
+            ActionExecutionResult::OpenQuickPopup {
+                action_id, urls, ..
+            } => {
+                assert_eq!(action_id, "dual-ai-compare");
+                assert_eq!(urls.len(), 2);
+                assert!(urls[0].contains("google.com"));
+                assert!(urls[1].contains("perplexity.ai"));
+            }
+            other => panic!("expected OpenQuickPopup for UrlMulti, got {other:?}"),
+        }
+
+        // 3. Per-request override can force "tab" even when global is "popup", and vice versa
+        let res_override_tab = execute_action(
+            &cfg,
+            &ctx,
+            &ExecuteActionRequest {
+                action_id: "google-ai-search".into(),
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: false,
+                open_container_override: Some("tab".into()),
+            },
+            &bridge,
+            &popup_local,
+            None,
+        )
+        .await;
+        assert!(matches!(
+            res_override_tab,
+            ActionExecutionResult::OpenedUrls { .. }
+        ));
+
+        let res_override_popup = execute_action(
+            &cfg,
+            &ctx,
+            &ExecuteActionRequest {
+                action_id: "perplexity-search".into(),
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: false,
+                open_container_override: Some("popup".into()),
+            },
+            &bridge,
+            &default_local,
+            None,
+        )
+        .await;
+        assert!(matches!(
+            res_override_popup,
+            ActionExecutionResult::OpenQuickPopup { .. }
+        ));
     }
 }

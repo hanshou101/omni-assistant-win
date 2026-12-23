@@ -32,9 +32,14 @@ interface AskComposePanelProps {
   chipClickMode: "send" | "fill";
   defaultTarget: string;
   lastTargetActionId?: string;
+  defaultOpenContainer?: "tab" | "popup";
   onUpdateAskPreferences: (request: UpdateAskPreferencesRequest) => Promise<void> | void;
   onOpenAskSettings?: () => void;
-  onSubmit: (targetActionId: string, combinedText: string) => void;
+  onSubmit: (
+    targetActionId: string,
+    combinedText: string,
+    openContainerOverride?: "tab" | "popup",
+  ) => void;
   onCancel: () => void;
 }
 
@@ -59,6 +64,7 @@ export function AskComposePanel({
   chipClickMode,
   defaultTarget,
   lastTargetActionId,
+  defaultOpenContainer = "tab",
   onUpdateAskPreferences,
   onOpenAskSettings,
   onSubmit,
@@ -91,6 +97,7 @@ export function AskComposePanel({
   );
 
   const [targetId, setTargetId] = useState(resolvedDefaultTarget);
+  const [openContainer, setOpenContainer] = useState<"tab" | "popup">(defaultOpenContainer);
   const [question, setQuestion] = useState("");
   const [quote, setQuote] = useState(quotedText);
   const [showQuoteEditor, setShowQuoteEditor] = useState(false);
@@ -109,6 +116,10 @@ export function AskComposePanel({
   useEffect(() => {
     setTargetId(resolvedDefaultTarget);
   }, [resolvedDefaultTarget]);
+
+  useEffect(() => {
+    setOpenContainer(defaultOpenContainer);
+  }, [defaultOpenContainer]);
 
   useEffect(() => {
     setQuote(quotedText);
@@ -188,9 +199,19 @@ export function AskComposePanel({
       if (targetId && targetId !== lastTargetActionId) {
         void onUpdateAskPreferences({ lastTargetActionId: targetId });
       }
-      onSubmit(targetId, finalPayload);
+      const override = openContainer !== defaultOpenContainer ? openContainer : undefined;
+      onSubmit(targetId, finalPayload, override);
     },
-    [lastTargetActionId, onSubmit, onUpdateAskPreferences, question, quote, targetId],
+    [
+      defaultOpenContainer,
+      lastTargetActionId,
+      onSubmit,
+      onUpdateAskPreferences,
+      openContainer,
+      question,
+      quote,
+      targetId,
+    ],
   );
 
   const fillPromptIntoInput = useCallback((promptText: string) => {
@@ -787,6 +808,18 @@ export function AskComposePanel({
             : `合并长度 ${encodedLen} / ${urlMaxEncodedChars} 字节 · 可直发 URL`}
         </span>
         <div className="ask-footer-btns">
+          <button
+            type="button"
+            className={`ask-container-pill ${openContainer === "popup" ? "is-popup" : ""}`}
+            data-testid="ask-container-toggle"
+            title="临时切换本次打开方式（不影响全局默认设置）"
+            onClick={() => {
+              setOpenContainer((prev) => (prev === "popup" ? "tab" : "popup"));
+              inputRef.current?.focus();
+            }}
+          >
+            {openContainer === "popup" ? "🪟 小弹窗打开" : "🗂 标签页打开"}
+          </button>
           <button type="button" className="btn-ghost" onClick={onCancel}>
             取消 (Esc)
           </button>

@@ -271,6 +271,14 @@ export interface LocalSettings {
   askChipClickMode?: "send" | "fill" | string;
   askDefaultTarget?: string;
   askLastTargetActionId?: string;
+  urlOpenContainer?: "tab" | "popup" | string;
+  quickPopupEngine?: "browser_app" | "webview" | string;
+  quickPopupWidth?: number;
+  quickPopupHeight?: number;
+  ocrPopupMode?: "side_popup" | "classic_panel" | string;
+  ocrAutoCopy?: boolean;
+  ocrPopupWidth?: number;
+  ocrPopupHeight?: number;
 }
 
 export interface UpdateCheckResult {
@@ -354,6 +362,7 @@ export interface ExecuteActionRequest {
   forceTruncateUrl?: boolean;
   copyAndOpenBaseUrl?: boolean;
   skipAskCompose?: boolean;
+  openContainerOverride?: "tab" | "popup";
 }
 
 export interface BuErGuoHit {
@@ -643,9 +652,56 @@ export type FileProcessPanelPayload = {
   mediaTranscribeModel?: string;
 };
 
+export interface QuickPopupTabItem {
+  title: string;
+  url: string;
+}
+
+export interface QuickPopupStatePayload {
+  visible: boolean;
+  engine: "browser_app" | "webview" | string;
+  actionId: string;
+  actionName: string;
+  tabs: QuickPopupTabItem[];
+  activeIndex: number;
+  pinned: boolean;
+  tiled: boolean;
+  currentUrl: string;
+}
+
+export type ToolResultPayload =
+  | {
+      kind: "ocr";
+      result: OcrResultPayload;
+      autoCopied: boolean;
+      anchorRect: ScreenRect;
+      pinned: boolean;
+    }
+  | {
+      kind: "qr";
+      result: QrScanResult;
+      anchorRect: ScreenRect;
+      pinned: boolean;
+    };
+
+export interface ToolResultHandoffRequest {
+  action: "google_ai" | "buerguo" | "inbox" | "vlm" | "open_url" | "resnip_ocr" | "resnip_qr";
+  text: string;
+  imageDataUrl?: string;
+  imageTempPath?: string;
+  sourceLabel?: string;
+}
+
 export type ActionExecutionResult =
   | {
       kind: "opened_urls";
+      urls: string[];
+      message: string;
+    }
+  | {
+      kind: "open_quick_popup";
+      actionId: string;
+      actionName: string;
       urls: string[];
       message: string;
     }

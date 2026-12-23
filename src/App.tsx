@@ -290,7 +290,7 @@ export function App({ api: injectedApi }: AppProps) {
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
   const directResultModalRef = useRef<boolean>(false);
-  const [appVersion, setAppVersion] = useState("0.2.4");
+  const [appVersion, setAppVersion] = useState("0.2.5");
   const [compactMode, setCompactMode] = useState(false);
   const [reverseOrder, setReverseOrder] = useState(false);
   const suppressWheelUntilRef = useRef<number>(0);
@@ -390,6 +390,11 @@ export function App({ api: injectedApi }: AppProps) {
             void api.hidePanelAndRestoreFocus();
           }
           break;
+        case "open_quick_popup":
+          // Backend already hid Super Panel without restoring old focus so the quick popup takes
+          // foreground cleanly without blur-closing itself.
+          showToast(true, res.message);
+          break;
         case "url_length_exceeded":
           openSubpanelExpanded(
             {
@@ -470,7 +475,7 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
-          setAppVersion(boot.appVersion ?? "0.2.4");
+          setAppVersion(boot.appVersion ?? "0.2.5");
           setAhkDetected(Boolean(boot.ahkDetected));
           setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
           setIsElevated(Boolean(boot.isElevated));
@@ -567,6 +572,7 @@ export function App({ api: injectedApi }: AppProps) {
         forceTruncateUrl?: boolean;
         copyAndOpenBaseUrl?: boolean;
         skipAskCompose?: boolean;
+        openContainerOverride?: "tab" | "popup";
       },
     ) => {
       if (executing) return;
@@ -578,6 +584,9 @@ export function App({ api: injectedApi }: AppProps) {
           forceTruncateUrl: options?.forceTruncateUrl,
           copyAndOpenBaseUrl: options?.copyAndOpenBaseUrl,
           ...(options?.skipAskCompose ? { skipAskCompose: true } : {}),
+          ...(options?.openContainerOverride
+            ? { openContainerOverride: options.openContainerOverride }
+            : {}),
         });
         applyExecutionResult(action, result, options?.overrideText);
       } catch (err) {
@@ -1203,14 +1212,19 @@ export function App({ api: injectedApi }: AppProps) {
             chipClickMode={settings.askChipClickMode === "fill" ? "fill" : "send"}
             defaultTarget={settings.askDefaultTarget ?? "last_used"}
             lastTargetActionId={settings.askLastTargetActionId}
+            defaultOpenContainer={settings.urlOpenContainer === "popup" ? "popup" : "tab"}
             onUpdateAskPreferences={handleUpdateAskPreferences}
             onOpenAskSettings={() => handleOpenSettingsTab("ask_prompts")}
-            onSubmit={(targetActionId, combinedText) => {
+            onSubmit={(targetActionId, combinedText, openContainerOverride) => {
               const target = actionsConfig.actions.find((a) => a.id === targetActionId);
               directResultModalRef.current = false;
               setSubpanel(null);
               if (target) {
-                void runAction(target, { overrideText: combinedText, skipAskCompose: true });
+                void runAction(target, {
+                  overrideText: combinedText,
+                  skipAskCompose: true,
+                  openContainerOverride,
+                });
               }
             }}
             onCancel={dismissSubpanelOrClose}

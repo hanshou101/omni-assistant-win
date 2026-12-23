@@ -22,6 +22,7 @@ import type {
   PixelMagnifierPatch,
   PluginSyncResult,
   QrScanResult,
+  QuickPopupStatePayload,
   RadialModePayload,
   RadialMovePayload,
   RadialOpenPayload,
@@ -30,6 +31,8 @@ import type {
   StandaloneVlmConfig,
   StartVlmStreamRequest,
   SyncObsidianPluginRequest,
+  ToolResultHandoffRequest,
+  ToolResultPayload,
   UpdateApplyResult,
   UpdateAskPreferencesRequest,
   UpdateCheckResult,
@@ -56,6 +59,8 @@ export const EVENT_MULTIMODAL_RESULT = "omni://multimodal-result";
 export const EVENT_PANEL_PINNED = "omni://panel-pinned";
 export const EVENT_UPDATE_AVAILABLE = "omni://update-available";
 export const EVENT_UPDATE_PROGRESS = "omni://update-progress";
+export const EVENT_QUICK_POPUP_STATE = "omni://quick-popup-state";
+export const EVENT_TOOL_RESULT_OPEN = "omni://tool-result-open";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -117,6 +122,19 @@ export interface OmniBridgeApi {
   runMediaTranscribe(path: string): Promise<string>;
   openPdfInVlm(path: string): Promise<ActionExecutionResult>;
 
+  // v0.2.5 Quick Search Popup & Tool Result Side Popup
+  getQuickPopupState(): Promise<QuickPopupStatePayload>;
+  quickPopupSetPinned(pinned: boolean): Promise<boolean>;
+  quickPopupPromoteToBrowser(index?: number, all?: boolean): Promise<void>;
+  quickPopupSelectTab(index: number): Promise<void>;
+  quickPopupNavigate(op: "back" | "forward" | "reload"): Promise<void>;
+  quickPopupCopyUrl(): Promise<string>;
+  quickPopupClose(): Promise<void>;
+  getToolResultState(): Promise<ToolResultPayload | null>;
+  setToolResultPinned(pinned: boolean): Promise<boolean>;
+  closeToolResultPopup(): Promise<void>;
+  toolResultHandoffAction(request: ToolResultHandoffRequest): Promise<string>;
+
   // Backend push events
   onContextUpdated(cb: (payload: ContextPayload) => void): Promise<UnlistenFn>;
   onPanelLayout(cb: (layout: PanelLayoutPayload) => void): Promise<UnlistenFn>;
@@ -135,6 +153,8 @@ export interface OmniBridgeApi {
   onPanelPinned(cb: (pinned: boolean) => void): Promise<UnlistenFn>;
   onUpdateAvailable(cb: (info: UpdateCheckResult) => void): Promise<UnlistenFn>;
   onUpdateProgress(cb: (progress: UpdateProgressEvent) => void): Promise<UnlistenFn>;
+  onQuickPopupState(cb: (payload: QuickPopupStatePayload) => void): Promise<UnlistenFn>;
+  onToolResultOpen(cb: (payload: ToolResultPayload) => void): Promise<UnlistenFn>;
 }
 
 const noopUnlisten: UnlistenFn = () => {};
@@ -184,6 +204,24 @@ export function createTauriBridgeApi(): OmniBridgeApi {
           ...(settings.askLastTargetActionId !== undefined
             ? { askLastTargetActionId: settings.askLastTargetActionId }
             : {}),
+          ...(settings.urlOpenContainer !== undefined
+            ? { urlOpenContainer: settings.urlOpenContainer }
+            : {}),
+          ...(settings.quickPopupEngine !== undefined
+            ? { quickPopupEngine: settings.quickPopupEngine }
+            : {}),
+          ...(settings.quickPopupWidth !== undefined
+            ? { quickPopupWidth: settings.quickPopupWidth }
+            : {}),
+          ...(settings.quickPopupHeight !== undefined
+            ? { quickPopupHeight: settings.quickPopupHeight }
+            : {}),
+          ...(settings.ocrPopupMode !== undefined ? { ocrPopupMode: settings.ocrPopupMode } : {}),
+          ...(settings.ocrAutoCopy !== undefined ? { ocrAutoCopy: settings.ocrAutoCopy } : {}),
+          ...(settings.ocrPopupWidth !== undefined ? { ocrPopupWidth: settings.ocrPopupWidth } : {}),
+          ...(settings.ocrPopupHeight !== undefined
+            ? { ocrPopupHeight: settings.ocrPopupHeight }
+            : {}),
         },
       }),
     updateAskPreferences: (request) =>
@@ -232,6 +270,20 @@ export function createTauriBridgeApi(): OmniBridgeApi {
       invoke<LocalSettings>("save_media_transcribe_config", { config }),
     runMediaTranscribe: (path) => invoke<string>("run_media_transcribe", { path }),
     openPdfInVlm: (path) => invoke<ActionExecutionResult>("open_pdf_in_vlm", { path }),
+
+    getQuickPopupState: () => invoke<QuickPopupStatePayload>("get_quick_popup_state"),
+    quickPopupSetPinned: (pinned) => invoke<boolean>("quick_popup_set_pinned", { pinned }),
+    quickPopupPromoteToBrowser: (index, all) =>
+      invoke<void>("quick_popup_promote_to_browser", { index: index ?? null, all: Boolean(all) }),
+    quickPopupSelectTab: (index) => invoke<void>("quick_popup_select_tab", { index }),
+    quickPopupNavigate: (op) => invoke<void>("quick_popup_navigate", { op }),
+    quickPopupCopyUrl: () => invoke<string>("quick_popup_copy_url"),
+    quickPopupClose: () => invoke<void>("quick_popup_close"),
+    getToolResultState: () => invoke<ToolResultPayload | null>("get_tool_result_state"),
+    setToolResultPinned: (pinned) => invoke<boolean>("set_tool_result_pinned", { pinned }),
+    closeToolResultPopup: () => invoke<void>("close_tool_result_popup"),
+    toolResultHandoffAction: (request) =>
+      invoke<string>("tool_result_handoff_action", { request }),
 
     onContextUpdated: (cb) =>
       isTauriRuntime()
@@ -300,6 +352,14 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onUpdateProgress: (cb) =>
       isTauriRuntime()
         ? listen<UpdateProgressEvent>(EVENT_UPDATE_PROGRESS, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onQuickPopupState: (cb) =>
+      isTauriRuntime()
+        ? listen<QuickPopupStatePayload>(EVENT_QUICK_POPUP_STATE, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onToolResultOpen: (cb) =>
+      isTauriRuntime()
+        ? listen<ToolResultPayload>(EVENT_TOOL_RESULT_OPEN, (e) => cb(e.payload))
         : Promise.resolve(noopUnlisten),
   };
 }
