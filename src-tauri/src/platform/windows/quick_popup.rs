@@ -405,9 +405,5 @@ pub fn is_foreground_in_popup_group(tracked_hwnds: &[isize], bar_hwnd: Option<is
     }
 
     let cls = foreground::get_window_class_name(fg_raw);
-    if is_ime_or_candidate_class(&cls) {
-        return true;
-    }
-
-    false
+    is_ime_or_candidate_class(&cls)
 }
