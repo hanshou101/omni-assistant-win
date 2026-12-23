@@ -652,6 +652,18 @@ pub fn get_window_rect(hwnd_raw: isize) -> Option<ScreenRect> {
     }
 }
 
+pub fn get_window_visible_rect(hwnd_raw: isize) -> Option<ScreenRect> {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::get_window_visible_rect(hwnd_raw)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+        None
+    }
+}
+
 pub fn apply_window_bounds_and_topmost(
     hwnd_raw: isize,
     rect: Option<ScreenRect>,

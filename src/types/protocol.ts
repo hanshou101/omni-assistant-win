@@ -244,6 +244,22 @@ export interface UpdateAskPreferencesRequest {
   lastTargetActionId?: string;
 }
 
+export interface UpdateRadialSlotsRequest {
+  profile: "default" | "empty" | "text" | "image" | "files" | string;
+  slots?: string[] | null;
+}
+
+export interface ActionCatalogPatchItem {
+  id: string;
+  enabled: boolean;
+  pinToSuperPanel: boolean;
+  contexts: ContextKind[];
+}
+
+export interface UpdateActionsCatalogRequest {
+  items: ActionCatalogPatchItem[];
+}
+
 export interface LocalSettings {
   theme: "system" | "light" | "dark";
   vaultPath?: string;

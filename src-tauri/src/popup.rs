@@ -8,7 +8,7 @@ use tauri::webview::WebviewBuilder;
 use tauri::window::WindowBuilder;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    WebviewUrl, WebviewWindowBuilder,
+    Rect as TauriRect, WebviewUrl, WebviewWindowBuilder,
 };
 use url::Url;
 
@@ -21,6 +21,7 @@ use crate::core::protocol::{CursorPos, ScreenRect};
 use crate::core::qr::QrScanResult;
 use crate::core::settings::{
     clamp_ocr_popup_size, clamp_quick_popup_size, normalize_quick_popup_engine, save_settings,
+    DEFAULT_OCR_POPUP_HEIGHT, DEFAULT_OCR_POPUP_WIDTH,
 };
 use crate::platform;
 use crate::{
@@ -35,7 +36,7 @@ pub const EVENT_TOOL_RESULT_OPEN: &str = "omni://tool-result-open";
 const BROWSER_BAR_LOGICAL_HEIGHT: i32 = 34;
 const WEBVIEW_BAR_LOGICAL_HEIGHT: i32 = 38;
 const BROWSER_BLUR_GRACE_MS: u64 = 650;
-pub const WEBVIEW_BLUR_GRACE_MS: u64 = 300;
+pub const WEBVIEW_BLUR_GRACE_MS: u64 = 450;
 pub const TOOL_POPUP_BLUR_GRACE_MS: u64 = 280;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -241,7 +242,7 @@ fn ensure_quick_popup_bar_blocking(
     .decorations(false)
     .always_on_top(true)
     .skip_taskbar(true)
-    .shadow(true)
+    .shadow(false)
     .visible(false)
     .focused(false)
     .initialization_script(init_script)
@@ -318,19 +319,46 @@ fn ensure_quick_popup_webview_blocking(
 }
 
 /// Resize the two child webviews inside `quick-popup-web` to match its new physical client size.
+/// Uses atomic `set_bounds` (single `SetWindowPos`) instead of separate `set_position` + `set_size`
+/// so Windows `SWP_ASYNCWINDOWPOS` cannot overwrite the child's `y` offset back to `0`.
 pub fn layout_quick_popup_web_children(app: &AppHandle, width: u32, height: u32, scale_pct: u32) {
     let scale = (scale_pct as f64 / 100.0).max(0.5);
+    let eff_w = width.max(200);
     let bar_h = ((WEBVIEW_BAR_LOGICAL_HEIGHT as f64) * scale).round() as u32;
     let content_h = height.saturating_sub(bar_h).max(120);
 
     if let Some(bar) = app.get_webview(QUICK_POPUP_WEB_BAR_LABEL) {
-        let _ = bar.set_position(PhysicalPosition::new(0, 0));
-        let _ = bar.set_size(PhysicalSize::new(width.max(200), bar_h));
+        let _ = bar.set_bounds(TauriRect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(eff_w, bar_h).into(),
+        });
     }
     if let Some(content) = app.get_webview(QUICK_POPUP_WEB_CONTENT_LABEL) {
-        let _ = content.set_position(PhysicalPosition::new(0, bar_h as i32));
-        let _ = content.set_size(PhysicalSize::new(width.max(200), content_h));
+        let _ = content.set_bounds(TauriRect {
+            position: PhysicalPosition::new(0, bar_h as i32).into(),
+            size: PhysicalSize::new(eff_w, content_h).into(),
+        });
     }
+}
+
+/// Compute exact visible-frame-aligned docked bar `(x, y, width)` directly above one or two
+/// Chrome/Edge `--app` windows using `DWMWA_EXTENDED_FRAME_BOUNDS` (0px border overhang).
+fn compute_docked_bar_rect(
+    alive: &[isize],
+    is_tiled: bool,
+    bar_phys_h: i32,
+) -> Option<(i32, i32, i32)> {
+    let primary = *alive.first()?;
+    let vis0 = platform::get_window_visible_rect(primary)?;
+    let bar_w = if is_tiled && alive.len() >= 2 {
+        platform::get_window_visible_rect(alive[1])
+            .map(|vis1| ((vis1.x + vis1.width) - vis0.x).max(vis0.width))
+            .unwrap_or(vis0.width)
+    } else {
+        vis0.width
+    };
+    let bar_y = (vis0.y - bar_phys_h).max(0);
+    Some((vis0.x, bar_y, bar_w.max(240)))
 }
 
 /// Close or hide any currently open quick-search popup session cleanly.
@@ -359,8 +387,31 @@ pub fn close_quick_popup_session(app: &AppHandle, state: &Arc<AppState>, detach_
 
     platform::set_escape_watch_targets(false, 0, 0, 0, 0);
 
-    for h in hwnds_to_close {
+    for &h in &hwnds_to_close {
         platform::close_window_gracefully(h);
+    }
+
+    // Chromium occasionally drops a concurrent 2nd WM_CLOSE when closing two tiled `--app` windows
+    // during an OS focus-loss transition; verify and gently retry any still-alive tracked HWND.
+    if !hwnds_to_close.is_empty() {
+        let retry_hwnds = hwnds_to_close;
+        let _ = std::thread::Builder::new()
+            .name("omni-qpopup-close".to_string())
+            .spawn(move || {
+                for delay_ms in [35u64, 100, 220] {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                    let mut remaining = false;
+                    for &h in &retry_hwnds {
+                        if platform::is_window_alive(h) {
+                            remaining = true;
+                            platform::close_window_gracefully(h);
+                        }
+                    }
+                    if !remaining {
+                        break;
+                    }
+                }
+            });
     }
 
     let app_main = app.clone();
@@ -606,16 +657,22 @@ fn open_browser_app_popup_blocking(
         rt.generation
     };
 
-    let top_bar_rect = primary_placement.top_bar;
+    let bar_phys_h = primary_placement.top_bar.height.max(28);
+    let (init_bar_x, init_bar_y, init_bar_w) =
+        compute_docked_bar_rect(&captured_hwnds, tiled, bar_phys_h).unwrap_or((
+            primary_placement.top_bar.x,
+            primary_placement.top_bar.y,
+            primary_placement.top_bar.width.max(240),
+        ));
     let app_main = app.clone();
     let payload_for_emit = payload.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(bar) = app_main.get_webview_window(QUICK_POPUP_BAR_LABEL) {
             let _ = bar.set_size(PhysicalSize::new(
-                top_bar_rect.width.max(240) as u32,
-                top_bar_rect.height.max(28) as u32,
+                init_bar_w.max(240) as u32,
+                bar_phys_h as u32,
             ));
-            let _ = bar.set_position(PhysicalPosition::new(top_bar_rect.x, top_bar_rect.y));
+            let _ = bar.set_position(PhysicalPosition::new(init_bar_x, init_bar_y));
             let _ = bar.emit(EVENT_QUICK_POPUP_STATE, &payload_for_emit);
             let _ = bar.show();
             // Keep focus on the Chrome --app page itself so user can immediately scroll or type!
@@ -629,14 +686,14 @@ fn open_browser_app_popup_blocking(
     // Start dedicated lightweight Win32 watcher for this popup generation (exits immediately when closed)
     let app_watch = app.clone();
     let state_watch = Arc::clone(state);
-    let initial_w = first_rect.width;
-    let initial_h = first_rect.height;
-    let bar_phys_h = top_bar_rect.height.max(28);
+    let init_vis_rect = platform::get_window_visible_rect(h0).unwrap_or(first_rect);
+    let initial_w = init_vis_rect.width;
+    let initial_h = init_vis_rect.height;
     let _ = std::thread::Builder::new()
         .name(format!("omni-qpopup-watch-{generation}"))
         .spawn(move || {
             let opened_at = Instant::now();
-            let mut last_rect = first_rect;
+            let mut last_rect = init_vis_rect;
             let mut pending_resize_at: Option<Instant> = None;
             let mut last_saved_w = initial_w;
             let mut last_saved_h = initial_h;
@@ -675,9 +732,10 @@ fn open_browser_app_popup_blocking(
                     break;
                 }
 
-                // 3) Track window drag/resize to keep companion toolbar glued & persist resized dimensions
+                // 3) Track window drag/resize using visible DWM frame to keep companion toolbar glued
+                // with 0px overhang & persist resized dimensions accurately.
                 let primary_h = alive[0];
-                if let Some(cur) = platform::get_window_rect(primary_h) {
+                if let Some(cur) = platform::get_window_visible_rect(primary_h) {
                     if cur.width > 120 && cur.height > 120 && cur != last_rect {
                         let size_changed = (cur.width - last_saved_w).abs() > 6
                             || (cur.height - last_saved_h).abs() > 6;
@@ -686,26 +744,22 @@ fn open_browser_app_popup_blocking(
                         }
                         last_rect = cur;
 
-                        // Compute docked bar position directly above primary (or spanning tiled pair)
-                        let bar_w = if is_tiled && alive.len() >= 2 {
-                            platform::get_window_rect(alive[1])
-                                .map(|r2| ((r2.x + r2.width) - cur.x).max(cur.width))
-                                .unwrap_or(cur.width)
-                        } else {
-                            cur.width
-                        };
-                        let bar_y = (cur.y - bar_phys_h).max(0);
-                        let bar_x = cur.x;
-                        let app_rebar = app_watch.clone();
-                        let _ = app_watch.run_on_main_thread(move || {
-                            if let Some(bar) = app_rebar.get_webview_window(QUICK_POPUP_BAR_LABEL) {
-                                let _ = bar.set_position(PhysicalPosition::new(bar_x, bar_y));
-                                let _ = bar.set_size(PhysicalSize::new(
-                                    bar_w.max(240) as u32,
-                                    bar_phys_h as u32,
-                                ));
-                            }
-                        });
+                        if let Some((bar_x, bar_y, bar_w)) =
+                            compute_docked_bar_rect(&alive, is_tiled, bar_phys_h)
+                        {
+                            let app_rebar = app_watch.clone();
+                            let _ = app_watch.run_on_main_thread(move || {
+                                if let Some(bar) =
+                                    app_rebar.get_webview_window(QUICK_POPUP_BAR_LABEL)
+                                {
+                                    let _ = bar.set_position(PhysicalPosition::new(bar_x, bar_y));
+                                    let _ = bar.set_size(PhysicalSize::new(
+                                        bar_w.max(240) as u32,
+                                        bar_phys_h as u32,
+                                    ));
+                                }
+                            });
+                        }
                     }
                 }
 
@@ -842,32 +896,69 @@ fn open_webview_popup_blocking(
             if web_hwnd != 0 {
                 platform::force_foreground_window(web_hwnd);
             }
+            let (eff_w, eff_h) = win
+                .inner_size()
+                .map(|s| (s.width.max(320), s.height.max(260)))
+                .unwrap_or((body.width.max(320) as u32, body.height.max(260) as u32));
+            layout_quick_popup_web_children(&app_main, eff_w, eff_h, scale_pct);
         }
     });
 
     platform::set_escape_watch_targets(true, 0, 0, 0, web_hwnd);
 
-    // Lightweight Escape key watcher for WebView2 mode (handles Esc even when focus is inside
-    // remote web page content webview!)
+    // Lightweight OS-level watcher for WebView2 mode:
+    // - Handles Esc even when keyboard focus is inside the remote content webview;
+    // - Handles blur auto-dismiss via Win32 GetForegroundWindow (immune to Tauri v2's cross-process
+    //   multi-webview `add_LostFocus` race between toolbar and remote content webviews);
+    // - On cold creation, re-emits toolbar state once after React finishes mounting.
     let app_watch = app.clone();
     let state_watch = Arc::clone(state);
+    let cold_payload = (!existed).then_some(payload);
     let _ = std::thread::Builder::new()
-        .name(format!("omni-wpopup-esc-{generation}"))
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(25));
-            let (is_current, pinned) = match state_watch.quick_popup.lock() {
-                Ok(rt) => (
-                    rt.generation == generation && rt.payload.visible,
-                    rt.payload.pinned,
-                ),
-                Err(_) => break,
+        .name(format!("omni-wpopup-watch-{generation}"))
+        .spawn(move || {
+            let opened_at = Instant::now();
+            let mut reemitted = cold_payload.is_none();
+            let tracked = if web_hwnd != 0 {
+                vec![web_hwnd]
+            } else {
+                Vec::new()
             };
-            if !is_current {
-                break;
-            }
-            if platform::take_escape_triggered() && !pinned {
-                close_quick_popup_session(&app_watch, &state_watch, false);
-                break;
+
+            loop {
+                std::thread::sleep(Duration::from_millis(25));
+                let (is_current, pinned) = match state_watch.quick_popup.lock() {
+                    Ok(rt) => (
+                        rt.generation == generation && rt.payload.visible,
+                        rt.payload.pinned,
+                    ),
+                    Err(_) => break,
+                };
+                if !is_current {
+                    break;
+                }
+                if !reemitted && opened_at.elapsed() >= Duration::from_millis(180) {
+                    reemitted = true;
+                    if let Some(ref p) = cold_payload {
+                        let _ = app_watch.emit_to(
+                            QUICK_POPUP_WEB_BAR_LABEL,
+                            EVENT_QUICK_POPUP_STATE,
+                            p,
+                        );
+                    }
+                }
+                if platform::take_escape_triggered() && !pinned {
+                    close_quick_popup_session(&app_watch, &state_watch, false);
+                    break;
+                }
+                if !pinned
+                    && !tracked.is_empty()
+                    && opened_at.elapsed() >= Duration::from_millis(WEBVIEW_BLUR_GRACE_MS)
+                    && !platform::is_foreground_in_popup_group(&tracked, None)
+                {
+                    close_quick_popup_session(&app_watch, &state_watch, false);
+                    break;
+                }
             }
         });
 
@@ -1109,7 +1200,7 @@ pub fn spawn_show_tool_result_popup(
             .settings
             .read()
             .map(|s| clamp_ocr_popup_size(s.ocr_popup_width, s.ocr_popup_height))
-            .unwrap_or((420, 340));
+            .unwrap_or((DEFAULT_OCR_POPUP_WIDTH, DEFAULT_OCR_POPUP_HEIGHT));
 
         let monitors = platform::enumerate_monitor_work_areas();
         let placement =

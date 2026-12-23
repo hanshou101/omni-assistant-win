@@ -21,7 +21,8 @@ pub fn ensure_default_actions_yaml(path: &Path) -> Result<(), String> {
 pub fn load_actions_from_disk(path: &Path) -> Result<ActionsConfig, String> {
     let raw =
         fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    parse_and_validate_yaml(&raw).map_err(|e| format!("invalid {}: {e}", path.display()))
+    let cleaned = raw.trim_start_matches('\u{feff}');
+    parse_and_validate_yaml(cleaned).map_err(|e| format!("invalid {}: {e}", path.display()))
 }
 
 pub fn save_actions_to_disk(path: &Path, cfg: &ActionsConfig) -> Result<(), String> {
@@ -143,5 +144,11 @@ mod tests {
         ensure_default_actions_yaml(&yaml_path).unwrap();
         let reloaded = load_actions_from_disk(&yaml_path).unwrap();
         assert_eq!(reloaded.settings.long_right_click_ms, 320);
+
+        // UTF-8 BOM from Windows editors / PowerShell must parse cleanly
+        let with_bom = format!("\u{feff}{}", DEFAULT_ACTIONS_YAML);
+        fs::write(&yaml_path, with_bom).unwrap();
+        let bom_loaded = load_actions_from_disk(&yaml_path).unwrap();
+        assert_eq!(bom_loaded.version, 1);
     }
 }

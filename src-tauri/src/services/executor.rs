@@ -616,10 +616,23 @@ fn execute_single_url(
         }
         if !skip_ask_compose && url_open_mode.eq_ignore_ascii_case("copy_and_open_base") {
             let base_url = base_url_for_template(template);
-            let _ = platform::write_clipboard_text(text);
+            if !text.trim().is_empty() {
+                let _ = platform::write_clipboard_text(text);
+            }
             return deliver_single(
                 base_url,
                 format!("已复制内容并打开 {} 空白页，直接 Ctrl+V 粘贴", action.name),
+            );
+        }
+        if text.trim().is_empty() {
+            let base_url = base_url_for_template(template);
+            return deliver_single(
+                base_url,
+                if use_quick_popup {
+                    format!("已在旁边小弹窗打开 {} 首页", action.name)
+                } else {
+                    format!("已打开 {} 首页", action.name)
+                },
             );
         }
     }
@@ -736,7 +749,9 @@ fn execute_multi_url(
             };
         }
         if url_open_mode.eq_ignore_ascii_case("copy_and_open_base") {
-            let _ = platform::write_clipboard_text(text);
+            if !text.trim().is_empty() {
+                let _ = platform::write_clipboard_text(text);
+            }
             let base_urls: Vec<String> = templates
                 .iter()
                 .map(|tpl| base_url_for_template(tpl))
@@ -748,6 +763,20 @@ fn execute_multi_url(
                     "已复制内容并打开 {count} 个空白页 ({})，直接 Ctrl+V 粘贴",
                     action.name
                 ),
+            );
+        }
+        if text.trim().is_empty() {
+            let base_urls: Vec<String> = templates
+                .iter()
+                .map(|tpl| base_url_for_template(tpl))
+                .collect();
+            return deliver_multi(
+                base_urls,
+                if use_quick_popup {
+                    format!("已在旁边小弹窗并排打开 {} 首页", action.name)
+                } else {
+                    format!("已打开 {} 首页", action.name)
+                },
             );
         }
     }
@@ -1283,5 +1312,31 @@ mod tests {
             res_override_popup,
             ActionExecutionResult::OpenQuickPopup { .. }
         ));
+
+        // 4. Empty/unselected context opens clean base landing URL without trailing empty `&q=`
+        let empty_ctx =
+            ContextPayload::empty(TriggerSource::LongRightClick, CursorPos { x: 100, y: 100 });
+        let res_empty_google = execute_action(
+            &cfg,
+            &empty_ctx,
+            &ExecuteActionRequest {
+                action_id: "google-ai-search".into(),
+                override_text: None,
+                force_truncate_url: false,
+                copy_and_open_base_url: false,
+                skip_ask_compose: false,
+                open_container_override: None,
+            },
+            &bridge,
+            &popup_local,
+            None,
+        )
+        .await;
+        match res_empty_google {
+            ActionExecutionResult::OpenQuickPopup { urls, .. } => {
+                assert_eq!(urls, vec!["https://www.google.com/search?udm=50"]);
+            }
+            other => panic!("expected clean base OpenQuickPopup for empty context, got {other:?}"),
+        }
     }
 }

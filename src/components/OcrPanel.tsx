@@ -72,6 +72,7 @@ export function OcrPanel({
         className="ocr-textarea"
         data-testid="ocr-textarea"
         aria-label="OCR 识别文本"
+        spellCheck={false}
         value={activeText}
         readOnly={useRaw}
         onChange={(e) => setEditedText(e.target.value)}

@@ -33,10 +33,12 @@ import type {
   SyncObsidianPluginRequest,
   ToolResultHandoffRequest,
   ToolResultPayload,
+  UpdateActionsCatalogRequest,
   UpdateApplyResult,
   UpdateAskPreferencesRequest,
   UpdateCheckResult,
   UpdateProgressEvent,
+  UpdateRadialSlotsRequest,
   UpdateTriggerSettingsRequest,
   VlmConfigStatus,
   VlmStreamEvent,
@@ -75,6 +77,8 @@ export interface OmniBridgeApi {
   commitRadialSector(sector: number): Promise<void>;
   cancelRadialMenu(): Promise<void>;
   updateTriggerSettings(request: UpdateTriggerSettingsRequest): Promise<ActionsConfig>;
+  updateRadialSlots(request: UpdateRadialSlotsRequest): Promise<ActionsConfig>;
+  updateActionsCatalog(request: UpdateActionsCatalogRequest): Promise<ActionsConfig>;
   openSettingsWindow(tab?: string): Promise<void>;
   createStartMenuShortcut(): Promise<string>;
   setAutostartEnabled(enabled: boolean): Promise<boolean>;
@@ -171,6 +175,10 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     cancelRadialMenu: () => invoke<void>("cancel_radial_menu"),
     updateTriggerSettings: (request) =>
       invoke<ActionsConfig>("update_trigger_settings", { request }),
+    updateRadialSlots: (request) =>
+      invoke<ActionsConfig>("update_radial_slots", { request }),
+    updateActionsCatalog: (request) =>
+      invoke<ActionsConfig>("update_actions_catalog", { request }),
     openSettingsWindow: (tab) =>
       invoke<void>("open_settings_window", { tab: tab ?? null }),
     createStartMenuShortcut: () => invoke<string>("create_start_menu_shortcut_cmd"),

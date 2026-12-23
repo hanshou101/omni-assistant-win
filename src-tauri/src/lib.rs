@@ -371,6 +371,31 @@ struct UpdateTriggerSettingsRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct UpdateRadialSlotsRequest {
+    /// Profile key: `"default"` | `"empty"` | `"text"` | `"image"` | `"files"`.
+    profile: String,
+    /// Exactly 8 action IDs to store for this profile, or `None` to reset to built-in defaults.
+    #[serde(default)]
+    slots: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionCatalogPatchItem {
+    id: String,
+    enabled: bool,
+    pin_to_super_panel: bool,
+    contexts: Vec<crate::core::protocol::ContextKind>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateActionsCatalogRequest {
+    items: Vec<ActionCatalogPatchItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StartVlmStreamRequest {
     request_id: String,
     prompt: String,
@@ -1699,11 +1724,73 @@ fn update_trigger_settings(
     })
 }
 
+#[tauri::command]
+fn update_radial_slots(
+    app: AppHandle,
+    request: UpdateRadialSlotsRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ActionsConfig, String> {
+    let profile = request.profile.trim().to_ascii_lowercase();
+    if !matches!(
+        profile.as_str(),
+        "default" | "empty" | "text" | "image" | "files"
+    ) {
+        return Err(format!("不支持的轮盘场景键: {profile}"));
+    }
+    if let Some(ref slots) = request.slots {
+        if slots.len() != 8 || slots.iter().any(|s| s.trim().is_empty()) {
+            return Err("轮盘场景配置必须包含恰好 8 个有效功能项".to_string());
+        }
+    }
+    let clean_slots = request.slots.map(|list| {
+        list.into_iter()
+            .map(|s| s.trim().to_string())
+            .collect::<Vec<_>>()
+    });
+    mutate_and_persist_action_settings(&app, &state, |cfg| {
+        if let Some(list) = clean_slots.clone() {
+            cfg.settings.radial_slots.insert(profile.clone(), list);
+        } else {
+            cfg.settings.radial_slots.remove(&profile);
+        }
+    })
+}
+
+#[tauri::command]
+fn update_actions_catalog(
+    app: AppHandle,
+    request: UpdateActionsCatalogRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ActionsConfig, String> {
+    if request.items.is_empty() {
+        return Err("功能列表不能为空".to_string());
+    }
+    mutate_and_persist_action_settings(&app, &state, |cfg| {
+        let mut by_id: std::collections::HashMap<String, crate::core::actions::ActionItem> =
+            cfg.actions.drain(..).map(|a| (a.id.clone(), a)).collect();
+        let mut ordered = Vec::with_capacity(by_id.len());
+        for patch in &request.items {
+            if let Some(mut act) = by_id.remove(&patch.id) {
+                act.enabled = patch.enabled;
+                act.pin_to_super_panel = patch.pin_to_super_panel;
+                act.contexts = patch.contexts.clone();
+                ordered.push(act);
+            }
+        }
+        // Preserve any extra custom actions not present in the patch list without data loss
+        for (_, remaining) in by_id {
+            ordered.push(remaining);
+        }
+        cfg.actions = ordered;
+    })
+}
+
 fn sanitize_settings_tab(tab: Option<String>) -> Option<String> {
     tab.and_then(|raw| {
         let norm = raw.trim().to_ascii_lowercase();
         match norm.as_str() {
-            "interaction" | "search_url" | "ask_prompts" | "obsidian" | "system" => Some(norm),
+            "interaction" | "radial_actions" | "search_url" | "ask_prompts" | "obsidian"
+            | "system" => Some(norm),
             _ => None,
         }
     })
@@ -4294,8 +4381,12 @@ pub fn run() {
                         });
                         if let Some((primary_h, bar_h)) = primary_info {
                             if let Some(cur) = platform::get_window_rect(primary_h) {
-                                let target_x = pos.x;
-                                let target_y = pos.y + bar_h;
+                                let vis =
+                                    platform::get_window_visible_rect(primary_h).unwrap_or(cur);
+                                let inset_x = vis.x - cur.x;
+                                let inset_y = vis.y - cur.y;
+                                let target_x = pos.x - inset_x;
+                                let target_y = pos.y + bar_h - inset_y;
                                 if (cur.x - target_x).abs() > 2 || (cur.y - target_y).abs() > 2 {
                                     platform::apply_window_bounds_and_topmost(
                                         primary_h,
@@ -4320,24 +4411,6 @@ pub fn run() {
                         api.prevent_close();
                         let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
                         popup::close_quick_popup_session(window.app_handle(), &state, false);
-                    }
-                    WindowEvent::Focused(false) => {
-                        let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
-                        let now_ms = state.elapsed_ms();
-                        let should_hide = state
-                            .quick_popup
-                            .lock()
-                            .map(|rt| {
-                                rt.payload.visible
-                                    && rt.payload.engine == "webview"
-                                    && !rt.payload.pinned
-                                    && now_ms.saturating_sub(rt.last_shown_ms)
-                                        >= popup::WEBVIEW_BLUR_GRACE_MS
-                            })
-                            .unwrap_or(false);
-                        if should_hide {
-                            popup::close_quick_popup_session(window.app_handle(), &state, false);
-                        }
                     }
                     WindowEvent::Resized(size) if size.width >= 200 && size.height >= 200 => {
                         let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
@@ -4667,6 +4740,8 @@ pub fn run() {
             commit_radial_sector,
             cancel_radial_menu,
             update_trigger_settings,
+            update_radial_slots,
+            update_actions_catalog,
             open_settings_window,
             create_start_menu_shortcut_cmd,
             set_autostart_enabled_cmd,

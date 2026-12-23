@@ -209,7 +209,7 @@ fn default_ask_default_target() -> String {
 
 pub const DEFAULT_QUICK_POPUP_WIDTH: u32 = 540;
 pub const DEFAULT_QUICK_POPUP_HEIGHT: u32 = 640;
-pub const DEFAULT_OCR_POPUP_WIDTH: u32 = 420;
+pub const DEFAULT_OCR_POPUP_WIDTH: u32 = 468;
 pub const DEFAULT_OCR_POPUP_HEIGHT: u32 = 340;
 
 pub fn normalize_url_open_container(raw: &str) -> String {
@@ -532,9 +532,28 @@ impl LocalSettings {
 }
 
 pub fn load_or_create_settings(path: &Path) -> LocalSettings {
-    if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(parsed) = serde_json::from_str::<LocalSettings>(&raw) {
-            return parsed;
+    if path.exists() {
+        match fs::read_to_string(path) {
+            Ok(raw) => {
+                let cleaned = raw.trim_start_matches('\u{feff}');
+                match serde_json::from_str::<LocalSettings>(cleaned) {
+                    Ok(parsed) => return parsed,
+                    Err(err) => {
+                        tracing::warn!(
+                            "settings.json at {} failed to parse ({err}); using defaults in memory without overwriting user file",
+                            path.display()
+                        );
+                        return LocalSettings::default();
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "failed to read settings.json at {} ({err}); using defaults in memory",
+                    path.display()
+                );
+                return LocalSettings::default();
+            }
         }
     }
     let defaults = LocalSettings::default();
@@ -633,6 +652,28 @@ mod tests {
             reloaded.ask_last_target_action_id.as_deref(),
             Some("dual-ai-compare")
         );
+    }
+
+    #[test]
+    fn load_or_create_settings_handles_utf8_bom_and_never_wipes_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        // PowerShell 5.1 `Set-Content -Encoding utf8` prepends a UTF-8 BOM (\u{feff}).
+        let with_bom = "\u{feff}{\"theme\":\"dark\",\"urlOpenContainer\":\"popup\",\"quickPopupEngine\":\"webview\",\"ocrPopupWidth\":510}";
+        fs::write(&path, with_bom).unwrap();
+        let loaded = load_or_create_settings(&path);
+        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.url_open_container, "popup");
+        assert_eq!(loaded.quick_popup_engine, "webview");
+        assert_eq!(loaded.ocr_popup_width, 510);
+
+        // Corrupt JSON must NOT be silently overwritten with defaults.
+        let corrupt = "{ broken json";
+        fs::write(&path, corrupt).unwrap();
+        let fallback = load_or_create_settings(&path);
+        assert_eq!(fallback.url_open_container, "tab");
+        assert_eq!(fs::read_to_string(&path).unwrap(), corrupt);
     }
 
     #[test]

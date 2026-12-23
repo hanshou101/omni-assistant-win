@@ -115,7 +115,7 @@ export function makeMockApi(
       quickPopupHeight: 640,
       ocrPopupMode: "side_popup",
       ocrAutoCopy: false,
-      ocrPopupWidth: 420,
+      ocrPopupWidth: 468,
       ocrPopupHeight: 340,
     },
     homeDir: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant",
@@ -149,6 +149,42 @@ export function makeMockApi(
         ...req,
       },
     })),
+    updateRadialSlots: vi.fn().mockImplementation(async (req) => {
+      const nextSlots = { ...(bootstrap.actionsConfig.settings.radialSlots ?? {}) };
+      if (req.slots && req.slots.length === 8) {
+        nextSlots[req.profile] = req.slots;
+      } else {
+        delete nextSlots[req.profile];
+      }
+      return {
+        ...bootstrap.actionsConfig,
+        settings: {
+          ...bootstrap.actionsConfig.settings,
+          radialSlots: nextSlots,
+        },
+      };
+    }),
+    updateActionsCatalog: vi.fn().mockImplementation(async (req) => {
+      const byId = new Map(bootstrap.actionsConfig.actions.map((a) => [a.id, a]));
+      const nextActions = req.items
+        .map((patch: { id: string; enabled: boolean; pinToSuperPanel: boolean; contexts: typeof bootstrap.actionsConfig.actions[number]["contexts"] }) => {
+          const orig = byId.get(patch.id);
+          if (!orig) return null;
+          byId.delete(patch.id);
+          return {
+            ...orig,
+            enabled: patch.enabled,
+            pinToSuperPanel: patch.pinToSuperPanel,
+            contexts: patch.contexts,
+          };
+        })
+        .filter((x: unknown): x is (typeof bootstrap.actionsConfig.actions)[number] => x !== null);
+      for (const rem of byId.values()) nextActions.push(rem);
+      return {
+        ...bootstrap.actionsConfig,
+        actions: nextActions,
+      };
+    }),
     openSettingsWindow: vi.fn().mockResolvedValue(undefined),
     createStartMenuShortcut: vi
       .fn()

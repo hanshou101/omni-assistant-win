@@ -818,7 +818,7 @@ export function AskComposePanel({
               inputRef.current?.focus();
             }}
           >
-            {openContainer === "popup" ? "🪟 小弹窗打开" : "🗂 标签页打开"}
+            {openContainer === "popup" ? "⚡ 小弹窗打开" : "🗂 标签页打开"}
           </button>
           <button type="button" className="btn-ghost" onClick={onCancel}>
             取消 (Esc)

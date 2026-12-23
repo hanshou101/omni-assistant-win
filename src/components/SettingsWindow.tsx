@@ -54,7 +54,7 @@ const DEFAULT_PREVIEW_SETTINGS: LocalSettings = {
   quickPopupHeight: 640,
   ocrPopupMode: "side_popup",
   ocrAutoCopy: false,
-  ocrPopupWidth: 420,
+  ocrPopupWidth: 468,
   ocrPopupHeight: 340,
 };
 
@@ -65,6 +65,7 @@ interface SettingsWindowProps {
 
 const VALID_TABS: readonly SettingsTabId[] = [
   "interaction",
+  "radial_actions",
   "search_url",
   "ask_prompts",
   "obsidian",

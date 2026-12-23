@@ -297,6 +297,7 @@ export function ToolResultPopup({ api: injectedApi, initialPayload }: ToolResult
               className="tool-popup-textarea"
               data-testid="tool-ocr-textarea"
               aria-label="OCR 识别文本"
+              spellCheck={false}
               value={activeText}
               readOnly={useRaw}
               onChange={(e) => setEditedText(e.target.value)}

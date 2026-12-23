@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -307,6 +308,36 @@ pub fn get_window_rect(hwnd_raw: isize) -> Option<ScreenRect> {
             None
         }
     }
+}
+
+/// Returns the true visible window frame excluding Windows 10/11 DWM invisible 7px resize borders
+/// via `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)`, falling back to `GetWindowRect`.
+pub fn get_window_visible_rect(hwnd_raw: isize) -> Option<ScreenRect> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    let mut r = RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok()
+            && r.right > r.left
+            && r.bottom > r.top
+        {
+            return Some(ScreenRect {
+                x: r.left,
+                y: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            });
+        }
+    }
+    get_window_rect(hwnd_raw)
 }
 
 pub fn apply_window_bounds_and_topmost(

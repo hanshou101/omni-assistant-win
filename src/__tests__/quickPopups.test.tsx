@@ -235,4 +235,46 @@ describe("v0.2.5 Quick Search Popup & OCR/QR Side Tool Popup", () => {
       "popup",
     );
   });
+
+  it("Settings Radial & Actions tab edits per-scene 8-direction slots and action catalog", async () => {
+    const api = makeMockApi();
+    render(<SettingsWindow api={api} initialTab="radial_actions" />);
+
+    await screen.findByTestId("catalog-row-obsidian-inbox");
+    // Unselected (empty) default puts Google AI at slot 0 (↑) and 更多 at slot 7 (↖)
+    expect(screen.getByTestId("compass-cell-0")).toHaveTextContent("Google AI");
+    expect(screen.getByTestId("compass-cell-7")).toHaveTextContent("更多");
+
+    // Reassign slot 1 (↗) in empty profile
+    fireEvent.change(screen.getByTestId("radial-slot-select-1"), {
+      target: { value: "obsidian-inbox" },
+    });
+    await waitFor(() => {
+      expect(api.updateRadialSlots).toHaveBeenCalledWith(
+        expect.objectContaining({
+          profile: "empty",
+          slots: expect.arrayContaining([
+            "google-ai-search",
+            "obsidian-inbox",
+            "__open_full_panel__",
+          ]),
+        }),
+      );
+    });
+
+    // Reset profile back to defaults
+    fireEvent.click(screen.getByTestId("radial-reset-profile-btn"));
+    await waitFor(() => {
+      expect(api.updateRadialSlots).toHaveBeenCalledWith({
+        profile: "empty",
+        slots: null,
+      });
+    });
+
+    // Toggle scene membership of an action in catalog
+    fireEvent.click(screen.getByTestId("catalog-scene-google-ai-search-empty"));
+    await waitFor(() => {
+      expect(api.updateActionsCatalog).toHaveBeenCalled();
+    });
+  });
 });

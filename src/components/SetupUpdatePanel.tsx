@@ -19,7 +19,15 @@ import type {
   UpdateProgressEvent,
 } from "../types/protocol";
 
-export type SettingsTabId = "interaction" | "search_url" | "ask_prompts" | "obsidian" | "system";
+import { RadialActionsConfigTab } from "./RadialActionsConfigTab";
+
+export type SettingsTabId =
+  | "interaction"
+  | "radial_actions"
+  | "search_url"
+  | "ask_prompts"
+  | "obsidian"
+  | "system";
 
 interface SetupUpdatePanelProps {
   api: OmniBridgeApi;
@@ -48,6 +56,7 @@ interface SetupUpdatePanelProps {
 
 const NAV_ITEMS: Array<{ id: SettingsTabId; icon: string; label: string; desc: string }> = [
   { id: "interaction", icon: "🎯", label: "交互与轮盘", desc: "右键 / 中键 / 侧键与面板" },
+  { id: "radial_actions", icon: "🎡", label: "轮盘与功能", desc: "各场景 8 方位与功能开关" },
   { id: "search_url", icon: "🔍", label: "搜索与 URL", desc: "标签页/小弹窗、浏览器与 OCR 浮窗" },
   { id: "ask_prompts", icon: "💬", label: "补充提问", desc: "快捷模板增删改与偏好" },
   { id: "obsidian", icon: "🔌", label: "Obsidian 插件", desc: "仓库扫描与一键同步" },
@@ -303,7 +312,7 @@ export function SetupUpdatePanel({
   const activePopupW = settings.quickPopupWidth ?? 540;
   const activePopupH = settings.quickPopupHeight ?? 640;
   const activeOcrMode = settings.ocrPopupMode === "classic_panel" ? "classic_panel" : "side_popup";
-  const activeOcrW = settings.ocrPopupWidth ?? 420;
+  const activeOcrW = settings.ocrPopupWidth ?? 468;
   const activeOcrH = settings.ocrPopupHeight ?? 340;
   const sideEnabled = (s.sideButtonTrigger ?? "none") !== "none";
 
@@ -600,10 +609,18 @@ export function SetupUpdatePanel({
                       )
                     }
                   >
-                    <option value="hybrid_anchored">混合锚定（↖固定全量，其余按上下文）</option>
+                    <option value="hybrid_anchored">混合锚定（↖固定「更多」，其余按上下文）</option>
                     <option value="fixed_global">全局固定 8 方位（纯肌肉记忆）</option>
                     <option value="full_context_profiles">按上下文 4 套独立盘面</option>
                   </select>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    data-testid="btn-goto-radial-actions"
+                    onClick={() => setActiveTab("radial_actions")}
+                  >
+                    🎡 配置方位 →
+                  </button>
                 </div>
               </div>
 
@@ -652,6 +669,16 @@ export function SetupUpdatePanel({
               </div>
             </div>
           </div>
+        )}
+
+        {/* TAB 1.5: Per-Scene Radial Wheel & Action Catalog */}
+        {activeTab === "radial_actions" && (
+          <RadialActionsConfigTab
+            api={api}
+            actionsConfig={actionsConfig}
+            onActionsConfigChanged={onActionsConfigChanged}
+            onToast={onToast}
+          />
         )}
 
         {/* TAB 2: Search & URL (Container Tab vs Quick Side Popup, Browser, Overflow & OCR Side Popup) */}
@@ -703,7 +730,7 @@ export function SetupUpdatePanel({
                   }
                 >
                   <div className="container-choice-head">
-                    <span className="container-choice-title">🪟 旁边轻量小弹窗</span>
+                    <span className="container-choice-title">⚡ 旁边轻量小弹窗</span>
                     <span className="container-choice-badge is-accent">看完即失</span>
                   </div>
                   <p className="container-choice-desc">
@@ -993,12 +1020,12 @@ export function SetupUpdatePanel({
                       data-testid="btn-reset-ocr-popup-size"
                       onClick={() =>
                         void handleSaveLocalSettings(
-                          { ocrPopupWidth: 420, ocrPopupHeight: 340 },
-                          "已恢复 OCR 工具浮窗默认尺寸 (420×340)",
+                          { ocrPopupWidth: 468, ocrPopupHeight: 340 },
+                          "已恢复 OCR 工具浮窗默认尺寸 (468×340)",
                         )
                       }
                     >
-                      恢复默认 420×340
+                      恢复默认 468×340
                     </button>
                   </div>
                 </div>
