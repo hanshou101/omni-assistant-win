@@ -579,3 +579,166 @@ pub fn write_clipboard_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<(), 
         Ok(())
     }
 }
+
+pub fn resolve_chromium_popup_browser(
+    preferred_browser: &str,
+    custom_path: Option<&str>,
+) -> Option<(std::path::PathBuf, String)> {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::resolve_chromium_popup_browser(preferred_browser, custom_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (preferred_browser, custom_path);
+        None
+    }
+}
+
+pub fn spawn_and_capture_browser_app_popup(
+    browser_exe: &Path,
+    exe_name_lower: &str,
+    url: &str,
+    rect: ScreenRect,
+    topmost: bool,
+    extra_known_hwnds: &std::collections::HashSet<isize>,
+) -> Result<isize, String> {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::spawn_and_capture_browser_app_popup(
+            browser_exe,
+            exe_name_lower,
+            url,
+            rect,
+            topmost,
+            extra_known_hwnds,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            browser_exe,
+            exe_name_lower,
+            url,
+            rect,
+            topmost,
+            extra_known_hwnds,
+        );
+        Err("浏览器应用小弹窗仅在 Windows 平台可用".to_string())
+    }
+}
+
+pub fn is_window_alive(hwnd_raw: isize) -> bool {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::is_window_alive(hwnd_raw)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+        false
+    }
+}
+
+pub fn get_window_rect(hwnd_raw: isize) -> Option<ScreenRect> {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::get_window_rect(hwnd_raw)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+        None
+    }
+}
+
+pub fn get_window_visible_rect(hwnd_raw: isize) -> Option<ScreenRect> {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::get_window_visible_rect(hwnd_raw)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+        None
+    }
+}
+
+pub fn apply_window_bounds_and_topmost(
+    hwnd_raw: isize,
+    rect: Option<ScreenRect>,
+    topmost: bool,
+    activate: bool,
+) {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::apply_window_bounds_and_topmost(hwnd_raw, rect, topmost, activate);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, rect, topmost, activate);
+    }
+}
+
+pub fn close_window_gracefully(hwnd_raw: isize) {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::close_window_gracefully(hwnd_raw);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+    }
+}
+
+pub fn is_foreground_in_popup_group(tracked_hwnds: &[isize], bar_hwnd: Option<isize>) -> bool {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::is_foreground_in_popup_group(tracked_hwnds, bar_hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (tracked_hwnds, bar_hwnd);
+        true
+    }
+}
+
+pub fn set_escape_watch_targets(
+    enabled: bool,
+    h0: isize,
+    h1: isize,
+    bar_hwnd: isize,
+    web_hwnd: isize,
+) {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::set_escape_watch_targets(enabled, h0, h1, bar_hwnd, web_hwnd);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (enabled, h0, h1, bar_hwnd, web_hwnd);
+    }
+}
+
+pub fn take_escape_triggered() -> bool {
+    #[cfg(windows)]
+    {
+        windows::quick_popup::take_escape_triggered()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn get_dpi_scale_pct_at(x: i32, y: i32) -> u32 {
+    #[cfg(windows)]
+    {
+        windows::foreground::get_dpi_scale_pct_at(x, y)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        100
+    }
+}

@@ -4,9 +4,11 @@ import App from "./App";
 import "./App.css";
 import { EyedropperOverlay } from "./components/EyedropperOverlay";
 import { PinWindow } from "./components/PinWindow";
+import { QuickPopupBar } from "./components/QuickPopupBar";
 import { RadialMenu } from "./components/RadialMenu";
 import { SettingsWindow } from "./components/SettingsWindow";
 import { SnipOverlay } from "./components/SnipOverlay";
+import { ToolResultPopup } from "./components/ToolResultPopup";
 
 import type { SettingsTabId } from "./components/SetupUpdatePanel";
 
@@ -43,6 +45,12 @@ function resolveRootView(): React.ReactElement {
   }
   if (view === "radial-menu") {
     return <RadialMenu />;
+  }
+  if (view === "quick-popup-bar") {
+    return <QuickPopupBar />;
+  }
+  if (view === "tool-result") {
+    return <ToolResultPopup />;
   }
   if (view === "snip-overlay") {
     return <SnipOverlay />;

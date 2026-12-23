@@ -19,7 +19,15 @@ import type {
   UpdateProgressEvent,
 } from "../types/protocol";
 
-export type SettingsTabId = "interaction" | "search_url" | "ask_prompts" | "obsidian" | "system";
+import { RadialActionsConfigTab } from "./RadialActionsConfigTab";
+
+export type SettingsTabId =
+  | "interaction"
+  | "radial_actions"
+  | "search_url"
+  | "ask_prompts"
+  | "obsidian"
+  | "system";
 
 interface SetupUpdatePanelProps {
   api: OmniBridgeApi;
@@ -48,7 +56,8 @@ interface SetupUpdatePanelProps {
 
 const NAV_ITEMS: Array<{ id: SettingsTabId; icon: string; label: string; desc: string }> = [
   { id: "interaction", icon: "🎯", label: "交互与轮盘", desc: "右键 / 中键 / 侧键与面板" },
-  { id: "search_url", icon: "🔍", label: "搜索与 URL", desc: "短/长 URL 与浏览器" },
+  { id: "radial_actions", icon: "🎡", label: "轮盘与功能", desc: "各场景 8 方位与功能开关" },
+  { id: "search_url", icon: "🔍", label: "搜索与 URL", desc: "标签页/小弹窗、浏览器与 OCR 浮窗" },
   { id: "ask_prompts", icon: "💬", label: "补充提问", desc: "快捷模板增删改与偏好" },
   { id: "obsidian", icon: "🔌", label: "Obsidian 插件", desc: "仓库扫描与一键同步" },
   { id: "system", icon: "✨", label: "更新与系统", desc: "自动更新、外观与权限" },
@@ -298,6 +307,13 @@ export function SetupUpdatePanel({
 
   const s = actionsConfig.settings;
   const activeBrowser = settings.urlBrowser ?? "system";
+  const activeContainer = settings.urlOpenContainer === "popup" ? "popup" : "tab";
+  const activePopupEngine = settings.quickPopupEngine === "webview" ? "webview" : "browser_app";
+  const activePopupW = settings.quickPopupWidth ?? 540;
+  const activePopupH = settings.quickPopupHeight ?? 640;
+  const activeOcrMode = settings.ocrPopupMode === "classic_panel" ? "classic_panel" : "side_popup";
+  const activeOcrW = settings.ocrPopupWidth ?? 468;
+  const activeOcrH = settings.ocrPopupHeight ?? 340;
   const sideEnabled = (s.sideButtonTrigger ?? "none") !== "none";
 
   return (
@@ -593,10 +609,18 @@ export function SetupUpdatePanel({
                       )
                     }
                   >
-                    <option value="hybrid_anchored">混合锚定（↖固定全量，其余按上下文）</option>
+                    <option value="hybrid_anchored">混合锚定（↖固定「更多」，其余按上下文）</option>
                     <option value="fixed_global">全局固定 8 方位（纯肌肉记忆）</option>
                     <option value="full_context_profiles">按上下文 4 套独立盘面</option>
                   </select>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    data-testid="btn-goto-radial-actions"
+                    onClick={() => setActiveTab("radial_actions")}
+                  >
+                    🎡 配置方位 →
+                  </button>
                 </div>
               </div>
 
@@ -647,15 +671,136 @@ export function SetupUpdatePanel({
           </div>
         )}
 
-        {/* TAB 2: Search & URL (BOTH Normal/Short URL AND Overflow URL!) */}
+        {/* TAB 1.5: Per-Scene Radial Wheel & Action Catalog */}
+        {activeTab === "radial_actions" && (
+          <RadialActionsConfigTab
+            api={api}
+            actionsConfig={actionsConfig}
+            onActionsConfigChanged={onActionsConfigChanged}
+            onToast={onToast}
+          />
+        )}
+
+        {/* TAB 2: Search & URL (Container Tab vs Quick Side Popup, Browser, Overflow & OCR Side Popup) */}
         {activeTab === "search_url" && (
           <div className="settings-page" data-testid="settings-search-url-page">
             <header className="settings-page-header">
               <h2>搜索与 URL 打开方式</h2>
               <p>
-                对 Google AI (udm=50)、双引擎对比、纯网页、Perplexity 等全部搜索动作生效，常规短文本与超长文本均可独立定制。
+                默认保持「浏览器标签页」习惯不变；也可随时切为划词词典式「旁边轻量小弹窗（看完即失）」，同时定制框选 OCR / 二维码的选区旁速显浮窗。
               </p>
             </header>
+
+            <div className="settings-section-label">打开容器（默认保持标签页 · 可随时切换小弹窗）</div>
+            <div className="settings-group">
+              <div className="container-choice-grid" role="radiogroup" aria-label="搜索结果打开容器">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={activeContainer === "tab"}
+                  data-testid="container-choice-tab"
+                  className={`container-choice-card ${activeContainer === "tab" ? "is-selected" : ""}`}
+                  onClick={() =>
+                    void handleSaveLocalSettings(
+                      { urlOpenContainer: "tab" },
+                      "已设为「浏览器标签页（默认）」打开搜索结果",
+                    )
+                  }
+                >
+                  <div className="container-choice-head">
+                    <span className="container-choice-title">🗂 浏览器标签页</span>
+                    <span className="container-choice-badge">默认</span>
+                  </div>
+                  <p className="container-choice-desc">
+                    直接在主浏览器新开标签页，适合深度阅读、多标签整理与日常主力浏览习惯。
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={activeContainer === "popup"}
+                  data-testid="container-choice-popup"
+                  className={`container-choice-card ${activeContainer === "popup" ? "is-selected" : ""}`}
+                  onClick={() =>
+                    void handleSaveLocalSettings(
+                      { urlOpenContainer: "popup" },
+                      "已切换为「旁边轻量小弹窗（看完即消失）」模式",
+                    )
+                  }
+                >
+                  <div className="container-choice-head">
+                    <span className="container-choice-title">⚡ 旁边轻量小弹窗</span>
+                    <span className="container-choice-badge is-accent">看完即失</span>
+                  </div>
+                  <p className="container-choice-desc">
+                    光标旁弹出无标签栏小窗，点外部或按 Esc 自动消失；支持「📌 钉住」和「↗ 浏览器打开」无缝升级。
+                  </p>
+                </button>
+              </div>
+
+              {activeContainer === "popup" && (
+                <>
+                  <div className="setting-row is-subrow">
+                    <div className="setting-row-info">
+                      <div className="setting-row-title">小弹窗承载引擎</div>
+                      <div className="setting-row-desc">
+                        主浏览器无框小窗 100% 复用 Chrome/Edge 登录态与代理（Google AI / Perplexity 免重复登录）；内置 WebView2 适合零浏览器依赖或系统直连场景
+                      </div>
+                    </div>
+                    <div className="setting-row-control">
+                      <select
+                        className="settings-select is-wide"
+                        data-testid="select-quick-popup-engine"
+                        value={activePopupEngine}
+                        onChange={(e) =>
+                          void handleSaveLocalSettings(
+                            { quickPopupEngine: e.target.value },
+                            "已更新小弹窗承载引擎",
+                          )
+                        }
+                      >
+                        <option value="browser_app">主浏览器无框小窗（Chrome/Edge，推荐）</option>
+                        <option value="webview">内置 WebView2 轻量小窗（独立登录态）</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="setting-row is-subrow">
+                    <div className="setting-row-info">
+                      <div className="setting-row-title">小弹窗记忆尺寸</div>
+                      <div className="setting-row-desc">
+                        当前记忆 {activePopupW} × {activePopupH} px（直接拖动小弹窗边缘也会自动记住）；双引擎对比会并排双开并在顶栏提供标签切换与「全开标签页」
+                      </div>
+                    </div>
+                    <div className="setting-row-control">
+                      <div className="seg-group" role="group" aria-label="小弹窗预设尺寸">
+                        {[
+                          { w: 480, h: 580, label: "紧凑 480×580" },
+                          { w: 540, h: 640, label: "标准 540×640" },
+                          { w: 680, h: 720, label: "宽屏 680×720" },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            data-testid={`btn-popup-size-${preset.w}x${preset.h}`}
+                            className={`seg-btn ${activePopupW === preset.w && activePopupH === preset.h ? "is-active" : ""}`}
+                            onClick={() =>
+                              void handleSaveLocalSettings(
+                                { quickPopupWidth: preset.w, quickPopupHeight: preset.h },
+                                `小弹窗默认尺寸已设为 ${preset.w}×${preset.h}`,
+                              )
+                            }
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
 
             <div className="settings-section-label">常规搜索与短 URL（日常默认行为）</div>
             <div className="settings-group">
@@ -805,6 +950,86 @@ export function SetupUpdatePanel({
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div className="settings-section-label">工具化轻量小弹窗（框选 OCR / 二维码）</div>
+            <div className="settings-group">
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">框选 OCR / 二维码结果展示方式</div>
+                  <div className="setting-row-desc">
+                    选区旁轻量浮窗会自动落在截图框外侧空档（绝不遮挡原图），看完失焦或 Esc 秒关，点「📌 钉住」可留桌面对照
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <select
+                    className="settings-select is-wide"
+                    data-testid="select-ocr-popup-mode"
+                    value={activeOcrMode}
+                    onChange={(e) =>
+                      void handleSaveLocalSettings(
+                        { ocrPopupMode: e.target.value },
+                        "已更新框选 OCR / 二维码结果展示方式",
+                      )
+                    }
+                  >
+                    <option value="side_popup">选区旁轻量浮窗快出（默认，不遮挡原图）</option>
+                    <option value="classic_panel">经典完整大面板（620×540）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">框选 OCR 识别后自动复制文本</div>
+                  <div className="setting-row-desc">
+                    开启后，框选松手瞬间识别完成即自动写入剪贴板，零点击直接 Ctrl+V 粘贴
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="框选 OCR 识别后自动复制文本"
+                      data-testid="toggle-ocr-auto-copy"
+                      checked={Boolean(settings.ocrAutoCopy)}
+                      onChange={(e) =>
+                        void handleSaveLocalSettings(
+                          { ocrAutoCopy: e.target.checked },
+                          e.target.checked ? "已开启 OCR 识别后自动复制" : "已关闭 OCR 自动复制",
+                        )
+                      }
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
+              </div>
+
+              {activeOcrMode === "side_popup" && (
+                <div className="setting-row is-subrow">
+                  <div className="setting-row-info">
+                    <div className="setting-row-title">工具浮窗记忆尺寸</div>
+                    <div className="setting-row-desc">
+                      当前记忆 {activeOcrW} × {activeOcrH} px（拖动浮窗边缘调整大小会自动记住）
+                    </div>
+                  </div>
+                  <div className="setting-row-control">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      data-testid="btn-reset-ocr-popup-size"
+                      onClick={() =>
+                        void handleSaveLocalSettings(
+                          { ocrPopupWidth: 468, ocrPopupHeight: 340 },
+                          "已恢复 OCR 工具浮窗默认尺寸 (468×340)",
+                        )
+                      }
+                    >
+                      恢复默认 468×340
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

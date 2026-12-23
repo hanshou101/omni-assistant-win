@@ -1,5 +1,6 @@
 pub mod core;
 pub mod platform;
+pub mod popup;
 pub mod services;
 
 use std::collections::HashMap;
@@ -46,9 +47,11 @@ use crate::core::radial::{
 };
 use crate::core::registry_spec::ContextMenuStatus;
 use crate::core::settings::{
-    default_ask_quick_prompts, load_or_create_settings, normalize_ask_chip_click_mode,
-    normalize_ask_quick_prompts, save_settings, AskQuickPrompt, LocalSettings,
-    MediaTranscribeConfig, ObsidianPluginSourceConfig, SafeLocalSettingsView, StandaloneVlmConfig,
+    clamp_ocr_popup_size, clamp_quick_popup_size, default_ask_quick_prompts,
+    load_or_create_settings, normalize_ask_chip_click_mode, normalize_ask_quick_prompts,
+    normalize_ocr_popup_mode, normalize_quick_popup_engine, normalize_url_open_container,
+    save_settings, AskQuickPrompt, LocalSettings, MediaTranscribeConfig,
+    ObsidianPluginSourceConfig, SafeLocalSettingsView, StandaloneVlmConfig,
 };
 use crate::core::snip::SnipMode;
 use crate::core::vlm::{
@@ -81,6 +84,11 @@ pub const RADIAL_MENU_LABEL: &str = "radial-menu";
 pub const SETTINGS_WINDOW_LABEL: &str = "settings";
 pub const SNIP_OVERLAY_LABEL: &str = "snip-overlay";
 pub const EYEDROPPER_OVERLAY_LABEL: &str = "eyedropper-overlay";
+pub const QUICK_POPUP_BAR_LABEL: &str = "quick-popup-bar";
+pub const QUICK_POPUP_WEB_LABEL: &str = "quick-popup-web";
+pub const QUICK_POPUP_WEB_BAR_LABEL: &str = "quick-popup-web-bar";
+pub const QUICK_POPUP_WEB_CONTENT_LABEL: &str = "quick-popup-web-content";
+pub const TOOL_RESULT_POPUP_LABEL: &str = "tool-result-popup";
 
 const PANEL_LOGICAL_WIDTH: i32 = 620;
 const PANEL_LOGICAL_HEIGHT: i32 = 540;
@@ -168,6 +176,7 @@ pub struct TrayToggleItems {
     pub middle_click: CheckMenuItem<Wry>,
     pub radial_enabled: CheckMenuItem<Wry>,
     pub compact_anchor_panel: CheckMenuItem<Wry>,
+    pub quick_popup_mode: CheckMenuItem<Wry>,
     pub double_tap_ctrl: CheckMenuItem<Wry>,
     pub auto_hide_blur: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
@@ -202,6 +211,10 @@ pub struct AppState {
     pub latest_update: RwLock<Option<UpdateCheckResult>>,
     pub tray_toggles: Mutex<Option<TrayToggleItems>>,
     pub settings_window_lock: Mutex<()>,
+    pub quick_popup: Mutex<popup::QuickPopupRuntime>,
+    pub tool_result: Mutex<popup::ToolResultRuntime>,
+    pub quick_popup_window_lock: Mutex<()>,
+    pub tool_popup_window_lock: Mutex<()>,
 }
 
 impl AppState {
@@ -270,6 +283,22 @@ struct UpdateSafeSettingsRequest {
     ask_default_target: Option<String>,
     #[serde(default)]
     ask_last_target_action_id: Option<String>,
+    #[serde(default)]
+    url_open_container: Option<String>,
+    #[serde(default)]
+    quick_popup_engine: Option<String>,
+    #[serde(default)]
+    quick_popup_width: Option<u32>,
+    #[serde(default)]
+    quick_popup_height: Option<u32>,
+    #[serde(default)]
+    ocr_popup_mode: Option<String>,
+    #[serde(default)]
+    ocr_auto_copy: Option<bool>,
+    #[serde(default)]
+    ocr_popup_width: Option<u32>,
+    #[serde(default)]
+    ocr_popup_height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -338,6 +367,31 @@ struct UpdateTriggerSettingsRequest {
     url_overflow_policy: Option<String>,
     #[serde(default)]
     url_max_encoded_chars: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRadialSlotsRequest {
+    /// Profile key: `"default"` | `"empty"` | `"text"` | `"image"` | `"files"`.
+    profile: String,
+    /// Exactly 8 action IDs to store for this profile, or `None` to reset to built-in defaults.
+    #[serde(default)]
+    slots: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionCatalogPatchItem {
+    id: String,
+    enabled: bool,
+    pin_to_super_panel: bool,
+    contexts: Vec<crate::core::protocol::ContextKind>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateActionsCatalogRequest {
+    items: Vec<ActionCatalogPatchItem>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -754,6 +808,7 @@ fn execute_radial_sector_session(
                 force_truncate_url: false,
                 copy_and_open_base_url: false,
                 skip_ask_compose: false,
+                open_container_override: None,
             },
             &state_arc.bridge_client,
             &local_settings,
@@ -763,6 +818,22 @@ fn execute_radial_sector_session(
 
         match res {
             ActionExecutionResult::OpenedUrls { message, .. } => {
+                let _ = app_clone.emit(EVENT_ACTION_TOAST, ToastPayload { ok: true, message });
+            }
+            ActionExecutionResult::OpenQuickPopup {
+                action_id,
+                action_name,
+                urls,
+                message,
+            } => {
+                popup::spawn_open_quick_search_popup(
+                    app_clone.clone(),
+                    Arc::clone(&state_arc),
+                    action_id,
+                    action_name,
+                    urls,
+                    context.cursor,
+                );
                 let _ = app_clone.emit(EVENT_ACTION_TOAST, ToastPayload { ok: true, message });
             }
             ActionExecutionResult::Message { ok, message, .. } => {
@@ -1297,6 +1368,7 @@ fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
                     force_truncate_url: false,
                     copy_and_open_base_url: false,
                     skip_ask_compose: false,
+                    open_container_override: None,
                 },
                 &state_arc.bridge_client,
                 &local_settings,
@@ -1309,6 +1381,22 @@ fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
                     let _ = app_clone.emit(EVENT_ACTION_TOAST, ToastPayload { ok, message });
                 }
                 ActionExecutionResult::OpenedUrls { message, .. } => {
+                    let _ = app_clone.emit(EVENT_ACTION_TOAST, ToastPayload { ok: true, message });
+                }
+                ActionExecutionResult::OpenQuickPopup {
+                    action_id,
+                    action_name,
+                    urls,
+                    message,
+                } => {
+                    popup::spawn_open_quick_search_popup(
+                        app_clone.clone(),
+                        Arc::clone(&state_arc),
+                        action_id,
+                        action_name,
+                        urls,
+                        payload.cursor,
+                    );
                     let _ = app_clone.emit(EVENT_ACTION_TOAST, ToastPayload { ok: true, message });
                 }
                 other => {
@@ -1404,6 +1492,7 @@ async fn get_bootstrap_state(
 
 #[tauri::command]
 async fn execute_panel_action(
+    app: AppHandle,
     request: ExecuteActionRequest,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<ActionExecutionResult, String> {
@@ -1424,7 +1513,7 @@ async fn execute_panel_action(
         .clone();
     let fg_hwnd = state.foreground_hwnd.lock().ok().and_then(|g| *g);
 
-    Ok(execute_action(
+    let res = execute_action(
         &cfg,
         &context,
         &request,
@@ -1432,7 +1521,34 @@ async fn execute_panel_action(
         &local_settings,
         fg_hwnd,
     )
-    .await)
+    .await;
+
+    if let ActionExecutionResult::OpenQuickPopup {
+        ref action_id,
+        ref action_name,
+        ref urls,
+        ..
+    } = res
+    {
+        // Hide Super Panel WITHOUT restoring previous app focus so the new Quick Search Popup
+        // claims foreground cleanly with zero focus race!
+        hide_super_panel(&app, false);
+        let cursor = if context.cursor.x == 0 && context.cursor.y == 0 {
+            platform::get_cursor_pos()
+        } else {
+            context.cursor
+        };
+        popup::spawn_open_quick_search_popup(
+            app,
+            Arc::clone(&state),
+            action_id.clone(),
+            action_name.clone(),
+            urls.clone(),
+            cursor,
+        );
+    }
+
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1608,11 +1724,73 @@ fn update_trigger_settings(
     })
 }
 
+#[tauri::command]
+fn update_radial_slots(
+    app: AppHandle,
+    request: UpdateRadialSlotsRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ActionsConfig, String> {
+    let profile = request.profile.trim().to_ascii_lowercase();
+    if !matches!(
+        profile.as_str(),
+        "default" | "empty" | "text" | "image" | "files"
+    ) {
+        return Err(format!("不支持的轮盘场景键: {profile}"));
+    }
+    if let Some(ref slots) = request.slots {
+        if slots.len() != 8 || slots.iter().any(|s| s.trim().is_empty()) {
+            return Err("轮盘场景配置必须包含恰好 8 个有效功能项".to_string());
+        }
+    }
+    let clean_slots = request.slots.map(|list| {
+        list.into_iter()
+            .map(|s| s.trim().to_string())
+            .collect::<Vec<_>>()
+    });
+    mutate_and_persist_action_settings(&app, &state, |cfg| {
+        if let Some(list) = clean_slots.clone() {
+            cfg.settings.radial_slots.insert(profile.clone(), list);
+        } else {
+            cfg.settings.radial_slots.remove(&profile);
+        }
+    })
+}
+
+#[tauri::command]
+fn update_actions_catalog(
+    app: AppHandle,
+    request: UpdateActionsCatalogRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<ActionsConfig, String> {
+    if request.items.is_empty() {
+        return Err("功能列表不能为空".to_string());
+    }
+    mutate_and_persist_action_settings(&app, &state, |cfg| {
+        let mut by_id: std::collections::HashMap<String, crate::core::actions::ActionItem> =
+            cfg.actions.drain(..).map(|a| (a.id.clone(), a)).collect();
+        let mut ordered = Vec::with_capacity(by_id.len());
+        for patch in &request.items {
+            if let Some(mut act) = by_id.remove(&patch.id) {
+                act.enabled = patch.enabled;
+                act.pin_to_super_panel = patch.pin_to_super_panel;
+                act.contexts = patch.contexts.clone();
+                ordered.push(act);
+            }
+        }
+        // Preserve any extra custom actions not present in the patch list without data loss
+        for (_, remaining) in by_id {
+            ordered.push(remaining);
+        }
+        cfg.actions = ordered;
+    })
+}
+
 fn sanitize_settings_tab(tab: Option<String>) -> Option<String> {
     tab.and_then(|raw| {
         let norm = raw.trim().to_ascii_lowercase();
         match norm.as_str() {
-            "interaction" | "search_url" | "ask_prompts" | "obsidian" | "system" => Some(norm),
+            "interaction" | "radial_actions" | "search_url" | "ask_prompts" | "obsidian"
+            | "system" => Some(norm),
             _ => None,
         }
     })
@@ -1857,11 +2035,52 @@ fn update_local_settings(
             Some(trimmed)
         };
     }
+    if let Some(container) = settings.url_open_container {
+        current.url_open_container = normalize_url_open_container(&container);
+    }
+    if let Some(engine) = settings.quick_popup_engine {
+        current.quick_popup_engine = normalize_quick_popup_engine(&engine);
+    }
+    if settings.quick_popup_width.is_some() || settings.quick_popup_height.is_some() {
+        let (w, h) = clamp_quick_popup_size(
+            settings
+                .quick_popup_width
+                .unwrap_or(current.quick_popup_width),
+            settings
+                .quick_popup_height
+                .unwrap_or(current.quick_popup_height),
+        );
+        current.quick_popup_width = w;
+        current.quick_popup_height = h;
+    }
+    if let Some(ocr_mode) = settings.ocr_popup_mode {
+        current.ocr_popup_mode = normalize_ocr_popup_mode(&ocr_mode);
+    }
+    if let Some(auto_copy) = settings.ocr_auto_copy {
+        current.ocr_auto_copy = auto_copy;
+    }
+    if settings.ocr_popup_width.is_some() || settings.ocr_popup_height.is_some() {
+        let (w, h) = clamp_ocr_popup_size(
+            settings.ocr_popup_width.unwrap_or(current.ocr_popup_width),
+            settings
+                .ocr_popup_height
+                .unwrap_or(current.ocr_popup_height),
+        );
+        current.ocr_popup_width = w;
+        current.ocr_popup_height = h;
+    }
 
     save_settings(&state.settings_path, &current)?;
     state
         .memory_keeper
         .set_idle_delay_secs(current.webview_low_memory_delay_secs);
+    if let Ok(guard) = state.tray_toggles.lock() {
+        if let Some(items) = guard.as_ref() {
+            let _ = items
+                .quick_popup_mode
+                .set_checked(current.url_open_container.eq_ignore_ascii_case("popup"));
+        }
+    }
     let safe_view = current.to_safe_view();
     let _ = app.emit(EVENT_SETTINGS_UPDATED, &safe_view);
     Ok(safe_view)
@@ -2370,19 +2589,81 @@ async fn finish_snip_region(
             )?;
             ocr.image_data_url = Some(cropped.data_url);
             ocr.image_temp_path = Some(cropped.temp_path.to_string_lossy().into_owned());
-            let result = ActionExecutionResult::OcrResult { result: ocr };
-            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            let (use_side_popup, auto_copy) = state
+                .settings
+                .read()
+                .map(|s| {
+                    (
+                        !s.ocr_popup_mode.eq_ignore_ascii_case("classic_panel"),
+                        s.ocr_auto_copy,
+                    )
+                })
+                .unwrap_or((true, false));
+
+            let auto_copied = if auto_copy && !ocr.text.trim().is_empty() {
+                platform::write_clipboard_text(&ocr.text).is_ok()
+            } else {
+                false
+            };
+
+            if let Ok(mut ctx_slot) = state.current_context.write() {
+                *ctx_slot = img_ctx.clone();
+            }
+
+            if use_side_popup {
+                let tool_payload = popup::ToolResultPayload::Ocr {
+                    result: ocr,
+                    auto_copied,
+                    anchor_rect: request.region,
+                    pinned: false,
+                };
+                popup::spawn_show_tool_result_popup(
+                    app.clone(),
+                    Arc::clone(&state),
+                    tool_payload,
+                    request.region,
+                );
+            } else {
+                let result = ActionExecutionResult::OcrResult { result: ocr };
+                show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            }
             Ok(FinishSnipResponse {
                 ok: true,
-                message: "已完成截图离线 OCR 识别".into(),
+                message: if auto_copied {
+                    "已完成截图离线 OCR 并自动复制".into()
+                } else {
+                    "已完成截图离线 OCR 识别".into()
+                },
                 pin_id: None,
             })
         }
         "qr" => {
             let qr =
                 decode_qr_from_rgba(cropped.width, cropped.height, &cropped.rgba, "屏幕框选截图")?;
-            let result = ActionExecutionResult::QrResult { result: qr };
-            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            let use_side_popup = state
+                .settings
+                .read()
+                .map(|s| !s.ocr_popup_mode.eq_ignore_ascii_case("classic_panel"))
+                .unwrap_or(true);
+            if let Ok(mut ctx_slot) = state.current_context.write() {
+                *ctx_slot = img_ctx.clone();
+            }
+            if use_side_popup {
+                let tool_payload = popup::ToolResultPayload::Qr {
+                    result: qr,
+                    anchor_rect: request.region,
+                    pinned: false,
+                };
+                popup::spawn_show_tool_result_popup(
+                    app.clone(),
+                    Arc::clone(&state),
+                    tool_payload,
+                    request.region,
+                );
+            } else {
+                let result = ActionExecutionResult::QrResult { result: qr };
+                show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            }
             Ok(FinishSnipResponse {
                 ok: true,
                 message: "已完成截图二维码扫描".into(),
@@ -2584,6 +2865,36 @@ async fn pin_handoff_to_panel(
         },
     );
 
+    let pin_anchor_rect = app
+        .get_webview_window(&pin_id)
+        .and_then(|w| {
+            let pos = w.outer_position().ok()?;
+            let size = w.outer_size().ok()?;
+            Some(ScreenRect {
+                x: pos.x,
+                y: pos.y,
+                width: size.width as i32,
+                height: size.height as i32,
+            })
+        })
+        .unwrap_or(ScreenRect {
+            x: cursor.x,
+            y: cursor.y,
+            width: entry.width as i32,
+            height: entry.height as i32,
+        });
+
+    let (use_side_popup, auto_copy) = state
+        .settings
+        .read()
+        .map(|s| {
+            (
+                !s.ocr_popup_mode.eq_ignore_ascii_case("classic_panel"),
+                s.ocr_auto_copy,
+            )
+        })
+        .unwrap_or((true, false));
+
     match target.as_str() {
         "ocr" => {
             let mut ocr = platform::run_native_ocr_rgba(
@@ -2595,14 +2906,48 @@ async fn pin_handoff_to_panel(
             )?;
             ocr.image_data_url = Some(entry.data_url);
             ocr.image_temp_path = Some(entry.temp_path.to_string_lossy().into_owned());
-            let result = ActionExecutionResult::OcrResult { result: ocr };
-            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            let auto_copied = if auto_copy && !ocr.text.trim().is_empty() {
+                platform::write_clipboard_text(&ocr.text).is_ok()
+            } else {
+                false
+            };
+            if use_side_popup {
+                let tool_payload = popup::ToolResultPayload::Ocr {
+                    result: ocr,
+                    auto_copied,
+                    anchor_rect: pin_anchor_rect,
+                    pinned: false,
+                };
+                popup::spawn_show_tool_result_popup(
+                    app.clone(),
+                    Arc::clone(&state),
+                    tool_payload,
+                    pin_anchor_rect,
+                );
+            } else {
+                let result = ActionExecutionResult::OcrResult { result: ocr };
+                show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            }
             Ok(())
         }
         "qr" => {
             let qr = decode_qr_from_rgba(entry.width, entry.height, &entry.rgba, "置顶贴图")?;
-            let result = ActionExecutionResult::QrResult { result: qr };
-            show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            if use_side_popup {
+                let tool_payload = popup::ToolResultPayload::Qr {
+                    result: qr,
+                    anchor_rect: pin_anchor_rect,
+                    pinned: false,
+                };
+                popup::spawn_show_tool_result_popup(
+                    app.clone(),
+                    Arc::clone(&state),
+                    tool_payload,
+                    pin_anchor_rect,
+                );
+            } else {
+                let result = ActionExecutionResult::QrResult { result: qr };
+                show_super_panel_with_multimodal_result(&app, Some(img_ctx), &result);
+            }
             Ok(())
         }
         "vlm" => {
@@ -2749,6 +3094,363 @@ async fn open_pdf_in_vlm(
     })
 }
 
+// ---------- v0.2.5 Quick Search Popup & OCR/QR Side Tool Popup Commands ----------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolResultHandoffRequest {
+    action: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    image_data_url: Option<String>,
+    #[serde(default)]
+    image_temp_path: Option<String>,
+    #[serde(default)]
+    source_label: Option<String>,
+}
+
+#[tauri::command]
+fn get_quick_popup_state(state: tauri::State<'_, Arc<AppState>>) -> popup::QuickPopupStatePayload {
+    state
+        .quick_popup
+        .lock()
+        .map(|rt| rt.payload.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn quick_popup_set_pinned(
+    app: AppHandle,
+    pinned: bool,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> bool {
+    popup::set_quick_popup_pinned(&app, &state, pinned)
+}
+
+#[tauri::command]
+fn quick_popup_promote_to_browser(
+    app: AppHandle,
+    index: Option<usize>,
+    all: Option<bool>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    popup::promote_quick_popup_to_browser(&app, &state, index, all.unwrap_or(false))
+}
+
+#[tauri::command]
+fn quick_popup_select_tab(
+    app: AppHandle,
+    index: usize,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    popup::select_quick_popup_tab(&app, &state, index)
+}
+
+#[tauri::command]
+fn quick_popup_navigate(app: AppHandle, op: String) -> Result<(), String> {
+    popup::navigate_quick_popup_webview(&app, &op)
+}
+
+#[tauri::command]
+fn quick_popup_copy_url(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let url = popup::resolve_live_quick_popup_url(&app, &state);
+    if url.is_empty() {
+        return Err("当前没有可复制的链接".to_string());
+    }
+    platform::write_clipboard_text(&url)?;
+    Ok(url)
+}
+
+#[tauri::command]
+fn quick_popup_close(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    popup::close_quick_popup_session(&app, &state, false);
+}
+
+#[tauri::command]
+fn get_tool_result_state(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Option<popup::ToolResultPayload> {
+    state
+        .tool_result
+        .lock()
+        .ok()
+        .and_then(|rt| rt.payload.clone())
+}
+
+#[tauri::command]
+fn set_tool_result_pinned(
+    app: AppHandle,
+    pinned: bool,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> bool {
+    if let Ok(mut rt) = state.tool_result.lock() {
+        rt.pinned = pinned;
+        if let Some(ref mut p) = rt.payload {
+            p.set_pinned(pinned);
+        }
+    }
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_main.get_webview_window(TOOL_RESULT_POPUP_LABEL) {
+            let _ = win.set_always_on_top(true);
+        }
+    });
+    pinned
+}
+
+#[tauri::command]
+fn close_tool_result_popup(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    popup::hide_tool_result_popup(&app, &state);
+}
+
+#[tauri::command]
+async fn tool_result_handoff_action(
+    app: AppHandle,
+    request: ToolResultHandoffRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let was_pinned = state
+        .tool_result
+        .lock()
+        .map(|rt| rt.pinned)
+        .unwrap_or(false);
+    let cursor = platform::get_cursor_pos();
+
+    match request.action.as_str() {
+        "resnip_ocr" | "resnip_qr" => {
+            popup::hide_tool_result_popup(&app, &state);
+            let mode = if request.action == "resnip_qr" {
+                SnipMode::Qr
+            } else {
+                SnipMode::Ocr
+            };
+            let fg_hwnd = state.foreground_hwnd.lock().ok().and_then(|g| *g);
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let (uia, wins) = platform::collect_snip_snap_candidates(fg_hwnd, cursor);
+            let frame = platform::capture_virtual_desktop()?;
+            let bounds = frame.bounds;
+            state
+                .snip_store
+                .set_active_session(frame, mode, uia, wins)?;
+            launch_fullscreen_overlay(
+                &app,
+                SNIP_OVERLAY_LABEL,
+                "snip-overlay",
+                "智能吸框截图",
+                bounds,
+            )?;
+            Ok(String::new())
+        }
+        "google_ai" => {
+            if !was_pinned {
+                popup::hide_tool_result_popup(&app, &state);
+            }
+            let cfg = state
+                .actions
+                .read()
+                .map_err(|_| "actions lock poisoned".to_string())?
+                .clone();
+            let local_settings = state
+                .settings
+                .read()
+                .map_err(|_| "settings lock poisoned".to_string())?
+                .clone();
+            let ctx = ContextPayload::from_text(TriggerSource::Cli, cursor, request.text.clone());
+            let res = execute_action(
+                &cfg,
+                &ctx,
+                &ExecuteActionRequest {
+                    action_id: "google-ai-search".into(),
+                    override_text: Some(request.text),
+                    force_truncate_url: false,
+                    copy_and_open_base_url: false,
+                    skip_ask_compose: false,
+                    open_container_override: None,
+                },
+                &state.bridge_client,
+                &local_settings,
+                None,
+            )
+            .await;
+
+            match res {
+                ActionExecutionResult::OpenedUrls { message, .. } => Ok(message),
+                ActionExecutionResult::OpenQuickPopup {
+                    action_id,
+                    action_name,
+                    urls,
+                    message,
+                } => {
+                    popup::spawn_open_quick_search_popup(
+                        app.clone(),
+                        Arc::clone(&state),
+                        action_id,
+                        action_name,
+                        urls,
+                        cursor,
+                    );
+                    Ok(message)
+                }
+                ActionExecutionResult::Message { ok, message, .. } => {
+                    if ok {
+                        Ok(message)
+                    } else {
+                        Err(message)
+                    }
+                }
+                other => {
+                    show_super_panel_with_multimodal_result(&app, Some(ctx), &other);
+                    Ok(String::new())
+                }
+            }
+        }
+        "open_url" => {
+            let trimmed = request.text.trim().to_string();
+            if trimmed.is_empty() {
+                return Err("链接不能为空".to_string());
+            }
+            let (use_popup, browser, custom) = state
+                .settings
+                .read()
+                .map(|s| {
+                    (
+                        s.url_open_container.eq_ignore_ascii_case("popup"),
+                        s.url_browser.clone(),
+                        s.url_browser_path.clone(),
+                    )
+                })
+                .unwrap_or((false, "system".into(), None));
+            if !was_pinned {
+                popup::hide_tool_result_popup(&app, &state);
+            }
+            if use_popup {
+                popup::spawn_open_quick_search_popup(
+                    app.clone(),
+                    Arc::clone(&state),
+                    "qr-open-url".into(),
+                    "二维码链接".into(),
+                    vec![trimmed],
+                    cursor,
+                );
+                Ok("已在旁边小弹窗打开二维码链接".into())
+            } else {
+                platform::open_external_url_with_browser(&trimmed, &browser, custom.as_deref())?;
+                Ok("已在浏览器打开链接".into())
+            }
+        }
+        "inbox" => {
+            let cfg = state
+                .actions
+                .read()
+                .map_err(|_| "actions lock poisoned".to_string())?
+                .clone();
+            let local_settings = state
+                .settings
+                .read()
+                .map_err(|_| "settings lock poisoned".to_string())?
+                .clone();
+            let ctx = ContextPayload::from_text(TriggerSource::Cli, cursor, request.text.clone());
+            let res = execute_action(
+                &cfg,
+                &ctx,
+                &ExecuteActionRequest {
+                    action_id: "obsidian-inbox".into(),
+                    override_text: Some(request.text),
+                    force_truncate_url: false,
+                    copy_and_open_base_url: false,
+                    skip_ask_compose: true,
+                    open_container_override: None,
+                },
+                &state.bridge_client,
+                &local_settings,
+                None,
+            )
+            .await;
+            match res {
+                ActionExecutionResult::Message { ok, message, .. } => {
+                    if ok {
+                        Ok(message)
+                    } else {
+                        Err(message)
+                    }
+                }
+                _ => Ok("已发送至收件箱".into()),
+            }
+        }
+        "buerguo" => {
+            popup::hide_tool_result_popup(&app, &state);
+            let cfg = state
+                .actions
+                .read()
+                .map_err(|_| "actions lock poisoned".to_string())?
+                .clone();
+            let local_settings = state
+                .settings
+                .read()
+                .map_err(|_| "settings lock poisoned".to_string())?
+                .clone();
+            let ctx = ContextPayload::from_text(TriggerSource::Cli, cursor, request.text.clone());
+            let res = execute_action(
+                &cfg,
+                &ctx,
+                &ExecuteActionRequest {
+                    action_id: "obsidian-buerguo".into(),
+                    override_text: Some(request.text),
+                    force_truncate_url: false,
+                    copy_and_open_base_url: false,
+                    skip_ask_compose: true,
+                    open_container_override: None,
+                },
+                &state.bridge_client,
+                &local_settings,
+                None,
+            )
+            .await;
+            show_super_panel_with_multimodal_result(&app, Some(ctx), &res);
+            Ok(String::new())
+        }
+        "vlm" => {
+            popup::hide_tool_result_popup(&app, &state);
+            let bridge_ai = state.bridge_client.fetch_ai_config().await.ok();
+            let local_vlm = state.settings.read().ok().and_then(|s| s.vlm.clone());
+            let config_status = match resolve_vlm_config(bridge_ai.as_ref(), local_vlm.as_ref()) {
+                Ok(cfg) => status_from_resolved(&cfg),
+                Err(st) => st,
+            };
+            let refine_prompt = if request.text.trim().is_empty() {
+                "请识别这张图片中的文字、数学公式（LaTeX）和表格，输出清晰的 Markdown。".to_string()
+            } else {
+                format!(
+                    "以下是本地离线 OCR 初步提取的文本，请对照原图进行精修，准确还原其中的数学公式（LaTeX）、Markdown 表格和排版细节：\n\n{}",
+                    request.text
+                )
+            };
+            let label = request
+                .source_label
+                .as_deref()
+                .map(|s| format!("OCR 转交精修 · {s}"))
+                .unwrap_or_else(|| "OCR 转交精修".to_string());
+            let result = ActionExecutionResult::OpenVlmBubble {
+                config_status,
+                presets: builtin_vlm_presets(),
+                initial_prompt: Some(refine_prompt),
+                image_data_url: request.image_data_url,
+                image_temp_path: request.image_temp_path,
+                media_mime: Some("image/png".into()),
+                media_label: Some(label),
+                pdf_info: None,
+            };
+            show_super_panel_with_multimodal_result(&app, None, &result);
+            Ok(String::new())
+        }
+        other => Err(format!("不支持的工具浮窗动作: {other}")),
+    }
+}
+
 fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let state = app.state::<Arc<AppState>>();
     let init_settings = state
@@ -2756,6 +3458,11 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .read()
         .map(|c| c.settings.clone())
         .unwrap_or_default();
+    let quick_popup_now = state
+        .settings
+        .read()
+        .map(|s| s.url_open_container.eq_ignore_ascii_case("popup"))
+        .unwrap_or(false);
     let autostart_now = platform::check_autostart_enabled();
     let context_menu_now = platform::check_hkcu_context_menu_status().installed;
 
@@ -2786,6 +3493,14 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         !init_settings
             .panel_layout
             .eq_ignore_ascii_case("classic_full"),
+        None::<&str>,
+    )?;
+    let toggle_quick_popup = CheckMenuItem::with_id(
+        app,
+        "toggle_quick_popup_mode",
+        "搜索使用旁边小弹窗",
+        true,
+        quick_popup_now,
         None::<&str>,
     )?;
     let toggle_long_right = CheckMenuItem::with_id(
@@ -2830,6 +3545,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         &[
             &toggle_radial,
             &toggle_compact_anchor,
+            &toggle_quick_popup,
             &sub_sep_toggles_1,
             &toggle_long_right,
             &toggle_middle,
@@ -2945,6 +3661,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             middle_click: toggle_middle,
             radial_enabled: toggle_radial,
             compact_anchor_panel: toggle_compact_anchor,
+            quick_popup_mode: toggle_quick_popup,
             double_tap_ctrl: toggle_double_ctrl,
             auto_hide_blur: toggle_auto_hide,
             autostart: toggle_autostart,
@@ -3091,6 +3808,38 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                                 "已开启「指针即首项」零距离紧凑面板（0px 位移）".into()
                             } else {
                                 "已切回 v0.1.4 经典完整大面板样式".into()
+                            },
+                        },
+                    );
+                }
+            }
+            "toggle_quick_popup_mode" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let next_res = state.settings.write().map(|mut cur| {
+                    let next_popup = !cur.url_open_container.eq_ignore_ascii_case("popup");
+                    cur.url_open_container = if next_popup {
+                        "popup".to_string()
+                    } else {
+                        "tab".to_string()
+                    };
+                    let _ = save_settings(&state.settings_path, &cur);
+                    (next_popup, cur.to_safe_view())
+                });
+                if let Ok((is_popup, safe_view)) = next_res {
+                    if let Ok(guard) = state.tray_toggles.lock() {
+                        if let Some(items) = guard.as_ref() {
+                            let _ = items.quick_popup_mode.set_checked(is_popup);
+                        }
+                    }
+                    let _ = app.emit(EVENT_SETTINGS_UPDATED, &safe_view);
+                    let _ = app.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: if is_popup {
+                                "搜索结果已切换为「旁边轻量小弹窗（看完即失）」模式".into()
+                            } else {
+                                "搜索结果已切回「浏览器标签页（默认）」模式".into()
                             },
                         },
                     );
@@ -3466,6 +4215,10 @@ pub fn run() {
         latest_update: RwLock::new(None),
         tray_toggles: Mutex::new(None),
         settings_window_lock: Mutex::new(()),
+        quick_popup: Mutex::new(popup::QuickPopupRuntime::default()),
+        tool_result: Mutex::new(popup::ToolResultRuntime::default()),
+        quick_popup_window_lock: Mutex::new(()),
+        tool_popup_window_lock: Mutex::new(()),
     });
 
     let app_state_for_setup = Arc::clone(&state);
@@ -3606,6 +4359,143 @@ pub fn run() {
                 if let WindowEvent::Destroyed = event {
                     let state = window.app_handle().state::<Arc<AppState>>();
                     state.snip_store.remove_pin(label);
+                }
+            } else if label == QUICK_POPUP_BAR_LABEL {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
+                        popup::close_quick_popup_session(window.app_handle(), &state, false);
+                    }
+                    WindowEvent::Moved(pos) if window.is_focused().unwrap_or(false) => {
+                        let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
+                        let primary_info = state.quick_popup.lock().ok().and_then(|rt| {
+                            if rt.payload.visible && rt.payload.engine == "browser_app" {
+                                let h = rt.browser_hwnds.first().copied()?;
+                                let bar_h = ((34.0 * (rt.scale_pct.max(100) as f64) / 100.0)
+                                    .round()) as i32;
+                                Some((h, bar_h))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some((primary_h, bar_h)) = primary_info {
+                            if let Some(cur) = platform::get_window_rect(primary_h) {
+                                let vis =
+                                    platform::get_window_visible_rect(primary_h).unwrap_or(cur);
+                                let inset_x = vis.x - cur.x;
+                                let inset_y = vis.y - cur.y;
+                                let target_x = pos.x - inset_x;
+                                let target_y = pos.y + bar_h - inset_y;
+                                if (cur.x - target_x).abs() > 2 || (cur.y - target_y).abs() > 2 {
+                                    platform::apply_window_bounds_and_topmost(
+                                        primary_h,
+                                        Some(ScreenRect {
+                                            x: target_x,
+                                            y: target_y,
+                                            width: cur.width,
+                                            height: cur.height,
+                                        }),
+                                        true,
+                                        false,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            } else if label == QUICK_POPUP_WEB_LABEL {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
+                        popup::close_quick_popup_session(window.app_handle(), &state, false);
+                    }
+                    WindowEvent::Resized(size) if size.width >= 200 && size.height >= 200 => {
+                        let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
+                        let (scale_pct, visible, elapsed_ok) = state
+                            .quick_popup
+                            .lock()
+                            .map(|rt| {
+                                (
+                                    rt.scale_pct.max(100),
+                                    rt.payload.visible && rt.payload.engine == "webview",
+                                    state.elapsed_ms().saturating_sub(rt.last_shown_ms) >= 350,
+                                )
+                            })
+                            .unwrap_or((100, false, false));
+                        popup::layout_quick_popup_web_children(
+                            window.app_handle(),
+                            size.width,
+                            size.height,
+                            scale_pct,
+                        );
+                        if visible && elapsed_ok {
+                            let scale = (scale_pct as f64 / 100.0).max(0.5);
+                            let log_w = ((size.width as f64) / scale).round() as u32;
+                            let log_h = ((size.height as f64) / scale).round() as u32;
+                            popup::persist_quick_popup_logical_size(
+                                window.app_handle(),
+                                &state,
+                                log_w,
+                                log_h,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            } else if label == TOOL_RESULT_POPUP_LABEL {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
+                        popup::hide_tool_result_popup(window.app_handle(), &state);
+                    }
+                    WindowEvent::Focused(false) => {
+                        let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
+                        let now_ms = state.elapsed_ms();
+                        let should_hide = state
+                            .tool_result
+                            .lock()
+                            .map(|rt| {
+                                rt.visible
+                                    && !rt.pinned
+                                    && now_ms.saturating_sub(rt.last_shown_ms)
+                                        >= popup::TOOL_POPUP_BLUR_GRACE_MS
+                            })
+                            .unwrap_or(false);
+                        if should_hide {
+                            popup::hide_tool_result_popup(window.app_handle(), &state);
+                        }
+                    }
+                    WindowEvent::Resized(size) if size.width >= 240 && size.height >= 160 => {
+                        let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
+                        let (scale_pct, should_save) = state
+                            .tool_result
+                            .lock()
+                            .map(|rt| {
+                                (
+                                    rt.scale_pct.max(100),
+                                    rt.visible
+                                        && state.elapsed_ms().saturating_sub(rt.last_shown_ms)
+                                            >= 350,
+                                )
+                            })
+                            .unwrap_or((100, false));
+                        if should_save {
+                            let scale = (scale_pct as f64 / 100.0).max(0.5);
+                            let log_w = ((size.width as f64) / scale).round() as u32;
+                            let log_h = ((size.height as f64) / scale).round() as u32;
+                            popup::persist_ocr_popup_logical_size(
+                                window.app_handle(),
+                                &state,
+                                log_w,
+                                log_h,
+                            );
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -3850,6 +4740,8 @@ pub fn run() {
             commit_radial_sector,
             cancel_radial_menu,
             update_trigger_settings,
+            update_radial_slots,
+            update_actions_catalog,
             open_settings_window,
             create_start_menu_shortcut_cmd,
             set_autostart_enabled_cmd,
@@ -3895,6 +4787,17 @@ pub fn run() {
             save_media_transcribe_config,
             run_media_transcribe,
             open_pdf_in_vlm,
+            get_quick_popup_state,
+            quick_popup_set_pinned,
+            quick_popup_promote_to_browser,
+            quick_popup_select_tab,
+            quick_popup_navigate,
+            quick_popup_copy_url,
+            quick_popup_close,
+            get_tool_result_state,
+            set_tool_result_pinned,
+            close_tool_result_popup,
+            tool_result_handoff_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OmniAssistant Tauri application");
@@ -3925,12 +4828,32 @@ mod lib_tests {
             SNIP_OVERLAY_LABEL,
             EYEDROPPER_OVERLAY_LABEL,
             "pin-*",
+            QUICK_POPUP_BAR_LABEL,
+            TOOL_RESULT_POPUP_LABEL,
         ] {
             assert!(
                 windows.contains(&required),
                 "capabilities/default.json is missing window label: {required}"
             );
         }
+
+        // Fine-grained security check: `quick-popup-web` must NOT be in `windows` so its untrusted
+        // remote child webview (`quick-popup-web-content`) never receives Tauri IPC privileges;
+        // only our local toolbar child webview (`quick-popup-web-bar`) is granted access via `webviews`.
+        assert!(
+            !windows.contains(&QUICK_POPUP_WEB_LABEL),
+            "quick-popup-web must not be in capabilities windows (use webviews for quick-popup-web-bar only)"
+        );
+        let webviews: Vec<&str> = json["webviews"]
+            .as_array()
+            .expect("webviews array required for multi-webview toolbar ACL")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            webviews.contains(&QUICK_POPUP_WEB_BAR_LABEL),
+            "capabilities/default.json is missing webview label: {QUICK_POPUP_WEB_BAR_LABEL}"
+        );
 
         let perms: Vec<&str> = json["permissions"]
             .as_array()

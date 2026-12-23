@@ -244,7 +244,7 @@ settings:
   panelLayout: "compact_cursor_anchor"
   radialDeadzonePx: 26
   radialHoverTriggerPx: 128
-  # "hybrid_anchored" (默认：↖固定展开全量面板，其余按上下文适配) | "fixed_global" | "full_context_profiles"
+  # "hybrid_anchored" (默认：↖固定「更多」展开详细操作面板，其余按上下文适配) | "fixed_global" | "full_context_profiles"
   radialContextMode: "hybrid_anchored"
   autoHideOnBlur: true
   clipboardHotkey: "Alt+Q"
@@ -257,12 +257,12 @@ settings:
 actions:
   - id: google-ai-search
     name: "Google AI 搜索"
-    description: "直开 Google AI 模式 (udm=50) 快速检索当前内容"
+    description: "直开 Google AI 模式 (udm=50) 快速检索当前内容（未选字时直开搜索页）"
     prefix: "ai"
     icon: "sparkles"
     layer: L1
     pinToSuperPanel: true
-    contexts: ["text", "url"]
+    contexts: ["text", "url", "empty", "window"]
     kind: url
     template: "https://www.google.com/search?udm=50&q={{encoded_text}}"
     longTextFallback: "vlm_or_ai_bubble"
@@ -289,7 +289,7 @@ actions:
     icon: "globe"
     layer: L1
     pinToSuperPanel: false
-    contexts: ["text", "url"]
+    contexts: ["text", "url", "empty", "window"]
     kind: url
     template: "https://www.google.com/search?udm=14&q={{encoded_text}}"
 

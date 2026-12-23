@@ -207,6 +207,68 @@ fn default_ask_default_target() -> String {
     "last_used".to_string()
 }
 
+pub const DEFAULT_QUICK_POPUP_WIDTH: u32 = 540;
+pub const DEFAULT_QUICK_POPUP_HEIGHT: u32 = 640;
+pub const DEFAULT_OCR_POPUP_WIDTH: u32 = 468;
+pub const DEFAULT_OCR_POPUP_HEIGHT: u32 = 340;
+
+pub fn normalize_url_open_container(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "popup" => "popup".to_string(),
+        _ => "tab".to_string(),
+    }
+}
+
+pub fn normalize_quick_popup_engine(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "webview" => "webview".to_string(),
+        _ => "browser_app".to_string(),
+    }
+}
+
+pub fn normalize_ocr_popup_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "classic_panel" => "classic_panel".to_string(),
+        _ => "side_popup".to_string(),
+    }
+}
+
+pub fn clamp_quick_popup_size(width: u32, height: u32) -> (u32, u32) {
+    (width.clamp(360, 1400), height.clamp(320, 1200))
+}
+
+pub fn clamp_ocr_popup_size(width: u32, height: u32) -> (u32, u32) {
+    (width.clamp(320, 960), height.clamp(220, 800))
+}
+
+fn default_url_open_container() -> String {
+    "tab".to_string()
+}
+
+fn default_quick_popup_engine() -> String {
+    "browser_app".to_string()
+}
+
+fn default_quick_popup_width() -> u32 {
+    DEFAULT_QUICK_POPUP_WIDTH
+}
+
+fn default_quick_popup_height() -> u32 {
+    DEFAULT_QUICK_POPUP_HEIGHT
+}
+
+fn default_ocr_popup_mode() -> String {
+    "side_popup".to_string()
+}
+
+fn default_ocr_popup_width() -> u32 {
+    DEFAULT_OCR_POPUP_WIDTH
+}
+
+fn default_ocr_popup_height() -> u32 {
+    DEFAULT_OCR_POPUP_HEIGHT
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSettings {
@@ -260,6 +322,35 @@ pub struct LocalSettings {
     /// Remembered last-used target AI action ID in AskComposePanel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_last_target_action_id: Option<String>,
+    /// Container for opening search/URL actions: `"tab"` (default: main browser tab, zero regression)
+    /// | `"popup"` (lightweight dismiss-on-blur side popup).
+    #[serde(default = "default_url_open_container")]
+    pub url_open_container: String,
+    /// Underlying engine for quick-search popup mode: `"browser_app"` (default: Chrome/Edge `--app=`,
+    /// inherits cookies/login/proxy, falls back to `"webview"` if Chromium not installed)
+    /// | `"webview"` (Tauri v2 built-in multi-webview2).
+    #[serde(default = "default_quick_popup_engine")]
+    pub quick_popup_engine: String,
+    /// Remembered logical width (px) of the quick-search popup window.
+    #[serde(default = "default_quick_popup_width")]
+    pub quick_popup_width: u32,
+    /// Remembered logical height (px) of the quick-search popup window.
+    #[serde(default = "default_quick_popup_height")]
+    pub quick_popup_height: u32,
+    /// Display mode for snipped OCR/QR tool results: `"side_popup"` (default: compact floating
+    /// result popup anchored beside the snipped region without covering source text)
+    /// | `"classic_panel"` (legacy 620x540 super panel).
+    #[serde(default = "default_ocr_popup_mode")]
+    pub ocr_popup_mode: String,
+    /// Optional automatic clipboard copy right after region OCR finishes with non-empty text.
+    #[serde(default)]
+    pub ocr_auto_copy: bool,
+    /// Remembered logical width (px) of the OCR/QR side tool result popup.
+    #[serde(default = "default_ocr_popup_width")]
+    pub ocr_popup_width: u32,
+    /// Remembered logical height (px) of the OCR/QR side tool result popup.
+    #[serde(default = "default_ocr_popup_height")]
+    pub ocr_popup_height: u32,
 }
 
 fn default_theme() -> String {
@@ -297,6 +388,14 @@ impl Default for LocalSettings {
             ask_chip_click_mode: default_ask_chip_click_mode(),
             ask_default_target: default_ask_default_target(),
             ask_last_target_action_id: None,
+            url_open_container: default_url_open_container(),
+            quick_popup_engine: default_quick_popup_engine(),
+            quick_popup_width: default_quick_popup_width(),
+            quick_popup_height: default_quick_popup_height(),
+            ocr_popup_mode: default_ocr_popup_mode(),
+            ocr_auto_copy: false,
+            ocr_popup_width: default_ocr_popup_width(),
+            ocr_popup_height: default_ocr_popup_height(),
         }
     }
 }
@@ -342,6 +441,14 @@ pub struct SafeLocalSettingsView {
     pub ask_default_target: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask_last_target_action_id: Option<String>,
+    pub url_open_container: String,
+    pub quick_popup_engine: String,
+    pub quick_popup_width: u32,
+    pub quick_popup_height: u32,
+    pub ocr_popup_mode: String,
+    pub ocr_auto_copy: bool,
+    pub ocr_popup_width: u32,
+    pub ocr_popup_height: u32,
 }
 
 impl LocalSettings {
@@ -404,14 +511,49 @@ impl LocalSettings {
                 self.ask_default_target.clone()
             },
             ask_last_target_action_id: self.ask_last_target_action_id.clone(),
+            url_open_container: normalize_url_open_container(&self.url_open_container),
+            quick_popup_engine: normalize_quick_popup_engine(&self.quick_popup_engine),
+            quick_popup_width: clamp_quick_popup_size(
+                self.quick_popup_width,
+                self.quick_popup_height,
+            )
+            .0,
+            quick_popup_height: clamp_quick_popup_size(
+                self.quick_popup_width,
+                self.quick_popup_height,
+            )
+            .1,
+            ocr_popup_mode: normalize_ocr_popup_mode(&self.ocr_popup_mode),
+            ocr_auto_copy: self.ocr_auto_copy,
+            ocr_popup_width: clamp_ocr_popup_size(self.ocr_popup_width, self.ocr_popup_height).0,
+            ocr_popup_height: clamp_ocr_popup_size(self.ocr_popup_width, self.ocr_popup_height).1,
         }
     }
 }
 
 pub fn load_or_create_settings(path: &Path) -> LocalSettings {
-    if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(parsed) = serde_json::from_str::<LocalSettings>(&raw) {
-            return parsed;
+    if path.exists() {
+        match fs::read_to_string(path) {
+            Ok(raw) => {
+                let cleaned = raw.trim_start_matches('\u{feff}');
+                match serde_json::from_str::<LocalSettings>(cleaned) {
+                    Ok(parsed) => return parsed,
+                    Err(err) => {
+                        tracing::warn!(
+                            "settings.json at {} failed to parse ({err}); using defaults in memory without overwriting user file",
+                            path.display()
+                        );
+                        return LocalSettings::default();
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "failed to read settings.json at {} ({err}); using defaults in memory",
+                    path.display()
+                );
+                return LocalSettings::default();
+            }
         }
     }
     let defaults = LocalSettings::default();
@@ -513,6 +655,28 @@ mod tests {
     }
 
     #[test]
+    fn load_or_create_settings_handles_utf8_bom_and_never_wipes_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+
+        // PowerShell 5.1 `Set-Content -Encoding utf8` prepends a UTF-8 BOM (\u{feff}).
+        let with_bom = "\u{feff}{\"theme\":\"dark\",\"urlOpenContainer\":\"popup\",\"quickPopupEngine\":\"webview\",\"ocrPopupWidth\":510}";
+        fs::write(&path, with_bom).unwrap();
+        let loaded = load_or_create_settings(&path);
+        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.url_open_container, "popup");
+        assert_eq!(loaded.quick_popup_engine, "webview");
+        assert_eq!(loaded.ocr_popup_width, 510);
+
+        // Corrupt JSON must NOT be silently overwritten with defaults.
+        let corrupt = "{ broken json";
+        fs::write(&path, corrupt).unwrap();
+        let fallback = load_or_create_settings(&path);
+        assert_eq!(fallback.url_open_container, "tab");
+        assert_eq!(fs::read_to_string(&path).unwrap(), corrupt);
+    }
+
+    #[test]
     fn normalize_ask_quick_prompts_trims_deduplicates_and_derives_missing_fields() {
         let normalized = normalize_ask_quick_prompts(vec![
             AskQuickPrompt {
@@ -545,5 +709,49 @@ mod tests {
         assert_eq!(normalized[1].label, "请用表格对比这两种技术方");
         assert_eq!(normalized[2].id, "label-only");
         assert_eq!(normalized[2].prompt, "翻译成地道英文");
+    }
+
+    #[test]
+    fn legacy_settings_json_defaults_to_tab_container_and_side_ocr_popup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{
+  "theme": "dark",
+  "urlBrowser": "chrome"
+}"#,
+        )
+        .unwrap();
+
+        let loaded = load_or_create_settings(&path);
+        let safe = loaded.to_safe_view();
+        assert_eq!(safe.url_open_container, "tab");
+        assert_eq!(safe.quick_popup_engine, "browser_app");
+        assert_eq!(safe.quick_popup_width, DEFAULT_QUICK_POPUP_WIDTH);
+        assert_eq!(safe.quick_popup_height, DEFAULT_QUICK_POPUP_HEIGHT);
+        assert_eq!(safe.ocr_popup_mode, "side_popup");
+        assert!(!safe.ocr_auto_copy);
+        assert_eq!(safe.ocr_popup_width, DEFAULT_OCR_POPUP_WIDTH);
+        assert_eq!(safe.ocr_popup_height, DEFAULT_OCR_POPUP_HEIGHT);
+
+        let mut updated = loaded;
+        updated.url_open_container = "popup".into();
+        updated.quick_popup_engine = "webview".into();
+        updated.quick_popup_width = 9999; // clamped
+        updated.quick_popup_height = 100; // clamped
+        updated.ocr_auto_copy = true;
+        updated.ocr_popup_width = 500;
+        updated.ocr_popup_height = 380;
+        save_settings(&path, &updated).unwrap();
+
+        let reloaded = load_or_create_settings(&path).to_safe_view();
+        assert_eq!(reloaded.url_open_container, "popup");
+        assert_eq!(reloaded.quick_popup_engine, "webview");
+        assert_eq!(reloaded.quick_popup_width, 1400);
+        assert_eq!(reloaded.quick_popup_height, 320);
+        assert!(reloaded.ocr_auto_copy);
+        assert_eq!(reloaded.ocr_popup_width, 500);
+        assert_eq!(reloaded.ocr_popup_height, 380);
     }
 }

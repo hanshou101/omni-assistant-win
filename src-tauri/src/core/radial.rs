@@ -137,7 +137,7 @@ pub fn compute_radial_window_placement(
     }
 }
 
-fn default_slot_ids_for_profile(profile_key: &str) -> [&'static str; 8] {
+pub fn default_slot_ids_for_profile(profile_key: &str) -> [&'static str; 8] {
     match profile_key {
         "image" => [
             "ocr-local-slot",
@@ -160,13 +160,13 @@ fn default_slot_ids_for_profile(profile_key: &str) -> [&'static str; 8] {
             OPEN_FULL_PANEL_ACTION_ID,
         ],
         "empty" => [
-            "snip-pin-slot",
+            "google-ai-search",
             "ocr-local-slot",
+            "snip-pin-slot",
             "obsidian-buerguo",
             "win-toggle-topmost",
             "color-pick-cursor",
             "qr-decode-slot",
-            "win-open-terminal",
             OPEN_FULL_PANEL_ACTION_ID,
         ],
         // "text" / "default" (also used for fixed_global)
@@ -240,8 +240,8 @@ fn open_panel_slot(index: usize) -> RadialSlotItem {
         index,
         dir: RADIAL_DIRECTIONS[index].to_string(),
         action_id: OPEN_FULL_PANEL_ACTION_ID.to_string(),
-        label: "全量面板".to_string(),
-        subtitle: "搜索全部".to_string(),
+        label: "更多".to_string(),
+        subtitle: "详细操作".to_string(),
         icon: "search".to_string(),
         is_open_panel: true,
     }
@@ -407,6 +407,42 @@ mod tests {
         let file_slots = resolve_radial_slots(&cfg, ContextKind::Files);
         assert_eq!(file_slots[0].action_id, "obsidian-archive");
         assert_eq!(file_slots[7].action_id, OPEN_FULL_PANEL_ACTION_ID);
+
+        // Unselected (empty) default wheel keeps Google AI Search in front (#1 ↑) and 更多 in last slot (↖)
+        let empty_slots = resolve_radial_slots(&cfg, ContextKind::Empty);
+        assert_eq!(empty_slots[0].action_id, "google-ai-search");
+        assert_eq!(empty_slots[1].action_id, "ocr-local-slot");
+        assert_eq!(empty_slots[7].action_id, OPEN_FULL_PANEL_ACTION_ID);
+        assert_eq!(empty_slots[7].label, "更多");
+        assert!(empty_slots[7].is_open_panel);
+    }
+
+    #[test]
+    fn custom_per_scene_radial_slots_override_specific_context_cleanly() {
+        let mut cfg = default_actions_config();
+        cfg.settings.radial_slots.insert(
+            "empty".to_string(),
+            vec![
+                "google-web-udm14".into(),
+                "google-ai-search".into(),
+                "ocr-local-slot".into(),
+                "snip-pin-slot".into(),
+                "color-pick-cursor".into(),
+                "qr-decode-slot".into(),
+                "win-open-terminal".into(),
+                OPEN_FULL_PANEL_ACTION_ID.into(),
+            ],
+        );
+
+        let empty_slots = resolve_radial_slots(&cfg, ContextKind::Empty);
+        assert_eq!(empty_slots[0].action_id, "google-web-udm14");
+        assert_eq!(empty_slots[1].action_id, "google-ai-search");
+        assert_eq!(empty_slots[7].action_id, OPEN_FULL_PANEL_ACTION_ID);
+
+        // Text context remains unaffected by empty-only override
+        let text_slots = resolve_radial_slots(&cfg, ContextKind::Text);
+        assert_eq!(text_slots[0].action_id, "google-ai-search");
+        assert_eq!(text_slots[1].action_id, ASK_AI_COMPOSE_ACTION_ID);
     }
 
     #[test]

@@ -954,6 +954,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     return;
                 };
                 let now_ms = state.now_ms();
+                if is_esc && is_down && !injected {
+                    let _ = crate::platform::windows::quick_popup::check_and_arm_escape_dismiss();
+                }
                 if is_esc && is_down && RADIAL_ACTIVE.load(Ordering::Relaxed) {
                     let d = state
                         .machine

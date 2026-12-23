@@ -17,7 +17,7 @@ const PREVIEW_SLOTS: RadialSlotItem[] = [
   { index: 4, dir: "↓", actionId: "dual-ai-compare", label: "双引擎", subtitle: "AI + Px", icon: "columns", isOpenPanel: false },
   { index: 5, dir: "↙", actionId: "google-web-udm14", label: "纯网页", subtitle: "udm=14", icon: "globe", isOpenPanel: false },
   { index: 6, dir: "←", actionId: "snip-pin-slot", label: "吸框贴图", subtitle: "Pin", icon: "scissors", isOpenPanel: false },
-  { index: 7, dir: "↖", actionId: "__open_full_panel__", label: "全量面板", subtitle: "搜索全部", icon: "search", isOpenPanel: true },
+  { index: 7, dir: "↖", actionId: "__open_full_panel__", label: "更多", subtitle: "详细操作", icon: "search", isOpenPanel: true },
 ];
 
 const INITIAL_OPEN: RadialOpenPayload = {

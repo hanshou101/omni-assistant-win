@@ -421,7 +421,7 @@ export function FileProcessPanel({
           {transcript && (
             <div className="transcript-box" data-testid="media-transcript-result">
               <div className="setup-guide-title">转写结果</div>
-              <textarea className="ocr-textarea" value={transcript} readOnly />
+              <textarea className="ocr-textarea" spellCheck={false} value={transcript} readOnly />
               <div className="multimodal-action-bar">
                 <button
                   type="button"
