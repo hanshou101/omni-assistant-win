@@ -26,11 +26,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, GWL_EXSTYLE,
     GW_HWNDPREV, HTTRANSPARENT, HWND_TOPMOST, IDC_HAND, LWA_ALPHA, MA_NOACTIVATE, MSG,
-    OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_ERASEBKGND, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_TIMER,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    OBJID_WINDOW, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::core::protocol::ScreenRect;
@@ -704,22 +703,20 @@ unsafe extern "system" fn win_event_proc(
             return;
         };
         match event {
-            EVENT_OBJECT_LOCATIONCHANGE => {
-                if state.overlays.contains_key(&hwnd_raw) {
-                    let own_set = state.own_overlay_hwnds();
-                    state.sync_single_target(hwnd_raw, false, &own_set);
-                }
+            EVENT_OBJECT_LOCATIONCHANGE if state.overlays.contains_key(&hwnd_raw) => {
+                let own_set = state.own_overlay_hwnds();
+                state.sync_single_target(hwnd_raw, false, &own_set);
             }
-            EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_SYSTEM_MINIMIZESTART => {
-                if state.overlays.contains_key(&hwnd_raw) {
-                    state.full_sync(false);
-                }
+            EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_SYSTEM_MINIMIZESTART
+                if state.overlays.contains_key(&hwnd_raw) =>
+            {
+                state.full_sync(false);
             }
-            EVENT_SYSTEM_MINIMIZEEND | EVENT_SYSTEM_MOVESIZEEND | EVENT_SYSTEM_FOREGROUND => {
-                if state.overlays.contains_key(&hwnd_raw) || foreground::is_window_topmost(hwnd_raw)
-                {
-                    state.full_sync(false);
-                }
+            EVENT_SYSTEM_MINIMIZEEND | EVENT_SYSTEM_MOVESIZEEND | EVENT_SYSTEM_FOREGROUND
+                if state.overlays.contains_key(&hwnd_raw)
+                    || foreground::is_window_topmost(hwnd_raw) =>
+            {
+                state.full_sync(false);
             }
             _ => {}
         }
