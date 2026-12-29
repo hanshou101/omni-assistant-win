@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   composeAskPayload,
   createQuickPrompt,
@@ -7,6 +7,11 @@ import {
   moveQuickPrompt,
   updateQuickPrompt,
 } from "../lib/askPrompts";
+import {
+  DEFAULT_SETTINGS_TAB,
+  SETTINGS_TABS,
+  type SettingsTabId,
+} from "../lib/settingsTabs";
 import type { OmniBridgeApi } from "../lib/tauriBridge";
 import type {
   ActionsConfig,
@@ -22,13 +27,7 @@ import type {
 
 import { RadialActionsConfigTab } from "./RadialActionsConfigTab";
 
-export type SettingsTabId =
-  | "interaction"
-  | "radial_actions"
-  | "search_url"
-  | "ask_prompts"
-  | "obsidian"
-  | "system";
+export type { SettingsTabId };
 
 interface SetupUpdatePanelProps {
   api: OmniBridgeApi;
@@ -44,6 +43,7 @@ interface SetupUpdatePanelProps {
   latestUpdate: UpdateCheckResult | null;
   updateProgress: UpdateProgressEvent | null;
   topmostWindows?: TopmostWindowInfo[];
+  onUnpinTopmostWindow?: (hwnd: number) => void;
   onUnpinAllTopmost?: () => void;
   standalone?: boolean;
   initialTab?: SettingsTabId;
@@ -56,15 +56,6 @@ interface SetupUpdatePanelProps {
   onToast: (ok: boolean, message: string) => void;
   onBack?: () => void;
 }
-
-const NAV_ITEMS: Array<{ id: SettingsTabId; icon: string; label: string; desc: string }> = [
-  { id: "interaction", icon: "🎯", label: "交互与轮盘", desc: "右键 / 中键 / 侧键与面板" },
-  { id: "radial_actions", icon: "🎡", label: "轮盘与功能", desc: "各场景 8 方位与功能开关" },
-  { id: "search_url", icon: "🔍", label: "搜索与 URL", desc: "标签页/小弹窗、浏览器与 OCR 浮窗" },
-  { id: "ask_prompts", icon: "💬", label: "补充提问", desc: "快捷模板增删改与偏好" },
-  { id: "obsidian", icon: "🔌", label: "Obsidian 插件", desc: "仓库扫描与一键同步" },
-  { id: "system", icon: "✨", label: "更新与系统", desc: "自动更新、外观与权限" },
-];
 
 export function SetupUpdatePanel({
   api,
@@ -80,9 +71,10 @@ export function SetupUpdatePanel({
   latestUpdate,
   updateProgress,
   topmostWindows = [],
+  onUnpinTopmostWindow,
   onUnpinAllTopmost,
   standalone = false,
-  initialTab = "interaction",
+  initialTab = DEFAULT_SETTINGS_TAB,
   toast = null,
   onActionsConfigChanged,
   onSettingsChanged,
@@ -93,6 +85,8 @@ export function SetupUpdatePanel({
   onBack,
 }: SetupUpdatePanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+  const contentRef = useRef<HTMLElement>(null);
+  const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
 
@@ -118,6 +112,12 @@ export function SetupUpdatePanel({
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (contentRef.current) {
+      contentRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     setCustomBrowserInput(settings.urlBrowserPath ?? "");
@@ -310,6 +310,38 @@ export function SetupUpdatePanel({
     }
   };
 
+  const handleUnpinSingleWindow = async (hwnd: number) => {
+    if (onUnpinTopmostWindow) {
+      onUnpinTopmostWindow(hwnd);
+      return;
+    }
+    try {
+      await api.setWindowTopmost(hwnd, false, true);
+      onToast(true, "已取消该窗口置顶");
+    } catch (err) {
+      onToast(false, `取消置顶失败: ${String(err)}`);
+    }
+  };
+
+  const handleTabListKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowDown") {
+      nextIdx = (idx + 1) % SETTINGS_TABS.length;
+    } else if (e.key === "ArrowUp") {
+      nextIdx = (idx - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = SETTINGS_TABS.length - 1;
+    }
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const target = SETTINGS_TABS[nextIdx];
+      setActiveTab(target.id);
+      tabButtonRefs.current[target.id]?.focus();
+    }
+  };
+
   const s = actionsConfig.settings;
   const activeBrowser = settings.urlBrowser ?? "system";
   const activeContainer = settings.urlOpenContainer === "popup" ? "popup" : "tab";
@@ -337,19 +369,25 @@ export function SetupUpdatePanel({
           </div>
         </div>
 
-        <nav className="settings-nav" role="tablist" aria-orientation="vertical">
-          {NAV_ITEMS.map((item) => {
+        <nav className="settings-nav" role="tablist" aria-orientation="vertical" aria-label="设置分类">
+          {SETTINGS_TABS.map((item, idx) => {
             const isActive = activeTab === item.id;
             const showDot = item.id === "system" && Boolean(latestUpdate?.hasUpdate);
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  tabButtonRefs.current[item.id] = el;
+                }}
+                id={`settings-tab-${item.id}`}
                 type="button"
                 role="tab"
                 aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
                 data-testid={`settings-tab-${item.id}`}
                 className={`settings-nav-item ${isActive ? "is-active" : ""}`}
                 onClick={() => setActiveTab(item.id)}
+                onKeyDown={(e) => handleTabListKeyDown(e, idx)}
               >
                 <span className="settings-nav-icon" aria-hidden="true">
                   {item.icon}
@@ -388,27 +426,33 @@ export function SetupUpdatePanel({
       </aside>
 
       {/* Right Content Pane */}
-      <section className="settings-content" aria-live="polite">
+      <section
+        ref={contentRef}
+        className="settings-content"
+        role="tabpanel"
+        aria-labelledby={`settings-tab-${activeTab}`}
+      >
         {toast && (
           <div
             className={`toast-bar settings-toast ${toast.ok ? "toast-ok" : "toast-err"}`}
             role="status"
+            aria-live="polite"
             data-testid="toast-bar"
           >
             {toast.ok ? "✓" : "!"} {toast.message}
           </div>
         )}
 
-        {/* TAB 1: Interaction & Unified Radial Wheel */}
+        {/* TAB 1: Trigger & Panel Behavior */}
         {activeTab === "interaction" && (
           <div className="settings-page" data-testid="setup-interaction-card">
             <header className="settings-page-header">
-              <h2>交互与 8 方向轮盘</h2>
-              <p>右键长按、中键与侧键共用完全同一套轮盘交互逻辑，零记忆负担。</p>
+              <h2>唤起与面板</h2>
+              <p>管理鼠标与键盘唤起方式及面板弹出行为；右键长按、中键与侧键共用同一套 8 方向轮盘规则。</p>
             </header>
 
             <div className="settings-callout">
-              <div className="settings-callout-title">统一 8 方向轮盘规则（三键一致）</div>
+              <div className="settings-callout-title">统一 8 方向轮盘触发规则（三键一致）</div>
               <div className="settings-callout-steps">
                 <span>① 拖出外圈虚线 → 直接自动触发</span>
                 <span>② 落在扇区内松手 → 触发该扇区</span>
@@ -416,7 +460,7 @@ export function SetupUpdatePanel({
               </div>
             </div>
 
-            <div className="settings-section-label">鼠标触发方式</div>
+            <div className="settings-section-label">鼠标触发</div>
             <div className="settings-group">
               <div className="setting-row">
                 <div className="setting-row-info">
@@ -568,7 +612,36 @@ export function SetupUpdatePanel({
               </div>
             </div>
 
-            <div className="settings-section-label">面板与轮盘样式</div>
+            <div className="settings-section-label">键盘触发</div>
+            <div className="settings-group">
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">双击 Ctrl 唤起面板</div>
+                  <div className="setting-row-desc">
+                    默认关闭：微信输入法默认使用单按 Ctrl 切换中英文，易产生误触
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="双击 Ctrl 唤起面板"
+                      data-testid="toggle-double-tap-ctrl"
+                      checked={Boolean(s.doubleTapCtrlEnabled)}
+                      onChange={(e) =>
+                        void handleTriggerToggle(
+                          { doubleTapCtrlEnabled: e.target.checked },
+                          e.target.checked ? "已开启双击 Ctrl 唤起" : "已关闭双击 Ctrl 唤起",
+                        )
+                      }
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-section-label">面板行为</div>
             <div className="settings-group">
               <div className="setting-row">
                 <div className="setting-row-info">
@@ -597,35 +670,25 @@ export function SetupUpdatePanel({
 
               <div className="setting-row">
                 <div className="setting-row-info">
-                  <div className="setting-row-title">轮盘 8 方位盘面策略</div>
-                  <div className="setting-row-desc">
-                    决定选字、图片、文件等不同上下文下的 8 个方位动作分布
-                  </div>
+                  <div className="setting-row-title">点击外部自动关闭超级面板</div>
+                  <div className="setting-row-desc">需要临时停留时可点面板右上角 📌 固定</div>
                 </div>
                 <div className="setting-row-control">
-                  <select
-                    className="settings-select"
-                    data-testid="select-radial-context-mode"
-                    value={s.radialContextMode ?? "hybrid_anchored"}
-                    onChange={(e) =>
-                      void handleTriggerToggle(
-                        { radialContextMode: e.target.value },
-                        "已更新轮盘盘面策略",
-                      )
-                    }
-                  >
-                    <option value="hybrid_anchored">混合锚定（↖固定「更多」，其余按上下文）</option>
-                    <option value="fixed_global">全局固定 8 方位（纯肌肉记忆）</option>
-                    <option value="full_context_profiles">按上下文 4 套独立盘面</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    data-testid="btn-goto-radial-actions"
-                    onClick={() => setActiveTab("radial_actions")}
-                  >
-                    🎡 配置方位 →
-                  </button>
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="点击外部自动关闭超级面板"
+                      data-testid="toggle-auto-hide-blur"
+                      checked={s.autoHideOnBlur !== false}
+                      onChange={(e) =>
+                        void handleTriggerToggle(
+                          { autoHideOnBlur: e.target.checked },
+                          e.target.checked ? "已开启失焦自动关闭" : "已关闭失焦自动关闭",
+                        )
+                      }
+                    />
+                    <span className="toggle-slider" />
+                  </label>
                 </div>
               </div>
 
@@ -673,8 +736,30 @@ export function SetupUpdatePanel({
                 </div>
               </div>
             </div>
+          </div>
+        )}
 
-            <div className="settings-section-label">窗口置顶感知与视觉标识</div>
+        {/* TAB 2: Per-Scene Radial Wheel & Action Catalog */}
+        {activeTab === "radial_actions" && (
+          <RadialActionsConfigTab
+            api={api}
+            actionsConfig={actionsConfig}
+            onActionsConfigChanged={onActionsConfigChanged}
+            onToast={onToast}
+          />
+        )}
+
+        {/* TAB 3: Desktop Tools (TopMost Window Pinning + Region OCR / QR) */}
+        {activeTab === "tools" && (
+          <div className="settings-page" data-testid="settings-tools-page">
+            <header className="settings-page-header">
+              <h2>桌面工具</h2>
+              <p>
+                集中管理窗口置顶感知与已置顶清单，以及框选 OCR / 二维码等桌面小工具的展示与自动复制行为。
+              </p>
+            </header>
+
+            <div className="settings-section-label">窗口置顶</div>
             <div className="settings-group" data-testid="settings-topmost-group">
               <div className="setting-row">
                 <div className="setting-row-info">
@@ -819,27 +904,135 @@ export function SetupUpdatePanel({
                   )}
                 </div>
               </div>
+
+              {topmostWindows.length > 0 && (
+                <div className="settings-topmost-list-wrap" data-testid="settings-topmost-list">
+                  <ul className="settings-topmost-list" aria-label="当前已置顶窗口列表">
+                    {topmostWindows.map((win) => {
+                      const appShort = win.exe.replace(/\.exe$/i, "") || "窗口";
+                      const titleText = win.title || "未命名窗口";
+                      return (
+                        <li
+                          key={win.hwnd}
+                          className="settings-topmost-item"
+                          data-testid={`settings-topmost-item-${win.hwnd}`}
+                        >
+                          <span
+                            className="settings-topmost-name"
+                            title={`${win.exe} · ${titleText}`}
+                          >
+                            <span className="settings-topmost-app">[{appShort}]</span>{" "}
+                            <span className="settings-topmost-title">{titleText}</span>
+                            {win.isMinimized && (
+                              <span className="settings-topmost-min-tag">已最小化</span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-secondary settings-topmost-unpin-btn"
+                            data-testid={`settings-topmost-unpin-${win.hwnd}`}
+                            aria-label={`取消置顶 ${titleText}`}
+                            onClick={() => void handleUnpinSingleWindow(win.hwnd)}
+                          >
+                            取消置顶
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            <div className="settings-section-label">框选 OCR 与二维码</div>
+            <div className="settings-group" data-testid="settings-ocr-tools-group">
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">框选 OCR / 二维码结果展示方式</div>
+                  <div className="setting-row-desc">
+                    选区旁轻量浮窗会自动落在截图框外侧空档（绝不遮挡原图），看完失焦或 Esc 秒关，点「📌 钉住」可留桌面对照
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <select
+                    className="settings-select is-wide"
+                    data-testid="select-ocr-popup-mode"
+                    value={activeOcrMode}
+                    onChange={(e) =>
+                      void handleSaveLocalSettings(
+                        { ocrPopupMode: e.target.value },
+                        "已更新框选 OCR / 二维码结果展示方式",
+                      )
+                    }
+                  >
+                    <option value="side_popup">选区旁轻量浮窗快出（默认，不遮挡原图）</option>
+                    <option value="classic_panel">经典完整大面板（620×540）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">框选 OCR 识别后自动复制文本</div>
+                  <div className="setting-row-desc">
+                    开启后，框选松手瞬间识别完成即自动写入剪贴板，零点击直接 Ctrl+V 粘贴
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="框选 OCR 识别后自动复制文本"
+                      data-testid="toggle-ocr-auto-copy"
+                      checked={Boolean(settings.ocrAutoCopy)}
+                      onChange={(e) =>
+                        void handleSaveLocalSettings(
+                          { ocrAutoCopy: e.target.checked },
+                          e.target.checked ? "已开启 OCR 识别后自动复制" : "已关闭 OCR 自动复制",
+                        )
+                      }
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
+              </div>
+
+              {activeOcrMode === "side_popup" && (
+                <div className="setting-row is-subrow">
+                  <div className="setting-row-info">
+                    <div className="setting-row-title">工具浮窗记忆尺寸</div>
+                    <div className="setting-row-desc">
+                      当前记忆 {activeOcrW} × {activeOcrH} px（拖动浮窗边缘调整大小会自动记住）
+                    </div>
+                  </div>
+                  <div className="setting-row-control">
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      data-testid="btn-reset-ocr-popup-size"
+                      onClick={() =>
+                        void handleSaveLocalSettings(
+                          { ocrPopupWidth: 468, ocrPopupHeight: 340 },
+                          "已恢复 OCR 工具浮窗默认尺寸 (468×340)",
+                        )
+                      }
+                    >
+                      恢复默认 468×340
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        {/* TAB 1.5: Per-Scene Radial Wheel & Action Catalog */}
-        {activeTab === "radial_actions" && (
-          <RadialActionsConfigTab
-            api={api}
-            actionsConfig={actionsConfig}
-            onActionsConfigChanged={onActionsConfigChanged}
-            onToast={onToast}
-          />
-        )}
-
-        {/* TAB 2: Search & URL (Container Tab vs Quick Side Popup, Browser, Overflow & OCR Side Popup) */}
+        {/* TAB 4: Search & Web (Container Tab vs Quick Side Popup, Browser & Long URL Protection) */}
         {activeTab === "search_url" && (
           <div className="settings-page" data-testid="settings-search-url-page">
             <header className="settings-page-header">
-              <h2>搜索与 URL 打开方式</h2>
+              <h2>搜索与网页</h2>
               <p>
-                默认保持「浏览器标签页」习惯不变；也可随时切为划词词典式「旁边轻量小弹窗（看完即失）」，同时定制框选 OCR / 二维码的选区旁速显浮窗。
+                默认保持「浏览器标签页」习惯不变；也可随时切为划词词典式「旁边轻量小弹窗（看完即失）」，并配置指定浏览器与超长文本保护。
               </p>
             </header>
 
@@ -954,7 +1147,7 @@ export function SetupUpdatePanel({
               )}
             </div>
 
-            <div className="settings-section-label">常规搜索与短 URL（日常默认行为）</div>
+            <div className="settings-section-label">常规搜索与浏览器</div>
             <div className="settings-group">
               <div className="setting-row">
                 <div className="setting-row-info">
@@ -1103,90 +1296,10 @@ export function SetupUpdatePanel({
                 </div>
               </div>
             </div>
-
-            <div className="settings-section-label">工具化轻量小弹窗（框选 OCR / 二维码）</div>
-            <div className="settings-group">
-              <div className="setting-row">
-                <div className="setting-row-info">
-                  <div className="setting-row-title">框选 OCR / 二维码结果展示方式</div>
-                  <div className="setting-row-desc">
-                    选区旁轻量浮窗会自动落在截图框外侧空档（绝不遮挡原图），看完失焦或 Esc 秒关，点「📌 钉住」可留桌面对照
-                  </div>
-                </div>
-                <div className="setting-row-control">
-                  <select
-                    className="settings-select is-wide"
-                    data-testid="select-ocr-popup-mode"
-                    value={activeOcrMode}
-                    onChange={(e) =>
-                      void handleSaveLocalSettings(
-                        { ocrPopupMode: e.target.value },
-                        "已更新框选 OCR / 二维码结果展示方式",
-                      )
-                    }
-                  >
-                    <option value="side_popup">选区旁轻量浮窗快出（默认，不遮挡原图）</option>
-                    <option value="classic_panel">经典完整大面板（620×540）</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <div className="setting-row-info">
-                  <div className="setting-row-title">框选 OCR 识别后自动复制文本</div>
-                  <div className="setting-row-desc">
-                    开启后，框选松手瞬间识别完成即自动写入剪贴板，零点击直接 Ctrl+V 粘贴
-                  </div>
-                </div>
-                <div className="setting-row-control">
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      aria-label="框选 OCR 识别后自动复制文本"
-                      data-testid="toggle-ocr-auto-copy"
-                      checked={Boolean(settings.ocrAutoCopy)}
-                      onChange={(e) =>
-                        void handleSaveLocalSettings(
-                          { ocrAutoCopy: e.target.checked },
-                          e.target.checked ? "已开启 OCR 识别后自动复制" : "已关闭 OCR 自动复制",
-                        )
-                      }
-                    />
-                    <span className="toggle-slider" />
-                  </label>
-                </div>
-              </div>
-
-              {activeOcrMode === "side_popup" && (
-                <div className="setting-row is-subrow">
-                  <div className="setting-row-info">
-                    <div className="setting-row-title">工具浮窗记忆尺寸</div>
-                    <div className="setting-row-desc">
-                      当前记忆 {activeOcrW} × {activeOcrH} px（拖动浮窗边缘调整大小会自动记住）
-                    </div>
-                  </div>
-                  <div className="setting-row-control">
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      data-testid="btn-reset-ocr-popup-size"
-                      onClick={() =>
-                        void handleSaveLocalSettings(
-                          { ocrPopupWidth: 468, ocrPopupHeight: 340 },
-                          "已恢复 OCR 工具浮窗默认尺寸 (468×340)",
-                        )
-                      }
-                    >
-                      恢复默认 468×340
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
         )}
 
-        {/* TAB 3: Ask Quick Prompts Management */}
+        {/* TAB 5: Ask Quick Prompts Management */}
         {activeTab === "ask_prompts" && (
           <div className="settings-page" data-testid="settings-ask-prompts-page">
             <header className="settings-page-header">
@@ -1489,7 +1602,7 @@ export function SetupUpdatePanel({
           </div>
         )}
 
-        {/* TAB 4: Obsidian Plugin Sync */}
+        {/* TAB 6: Obsidian Plugin Sync */}
         {activeTab === "obsidian" && (
           <div className="settings-page" data-testid="settings-obsidian-page">
             <header className="settings-page-header">
@@ -1611,15 +1724,48 @@ export function SetupUpdatePanel({
           </div>
         )}
 
-        {/* TAB 4: Updates & System */}
+        {/* TAB 7: System & Updates */}
         {activeTab === "system" && (
           <div className="settings-page" data-testid="settings-system-page">
             <header className="settings-page-header">
-              <h2>更新与系统集成</h2>
-              <p>管理版本自动更新、主题外观、开机自启动与 Windows 系统菜单集成。</p>
+              <h2>系统与更新</h2>
+              <p>管理外观主题、版本自动更新、开机自启动与 Windows 系统集成。</p>
             </header>
 
-            <div className="settings-section-label">引擎自动更新</div>
+            <div className="settings-section-label">外观</div>
+            <div className="settings-group">
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">界面主题</div>
+                  <div className="setting-row-desc">同步应用于面板、轮盘与设置窗口</div>
+                </div>
+                <div className="setting-row-control">
+                  <div className="seg-group" role="group" aria-label="界面主题">
+                    {(
+                      [
+                        { id: "system", label: "跟随系统" },
+                        { id: "light", label: "浅色" },
+                        { id: "dark", label: "深色" },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        data-testid={`theme-btn-${t.id}`}
+                        className={`seg-btn ${settings.theme === t.id ? "is-active" : ""}`}
+                        onClick={() =>
+                          void handleSaveLocalSettings({ theme: t.id }, `已切换为${t.label}主题`)
+                        }
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-section-label">自动更新</div>
             <div className="settings-group">
               <div className="setting-row">
                 <div className="setting-row-info">
@@ -1684,6 +1830,7 @@ export function SetupUpdatePanel({
                   <label className="toggle-switch">
                     <input
                       type="checkbox"
+                      aria-label="自动检查新版本"
                       checked={settings.autoCheckUpdate !== false}
                       onChange={(e) =>
                         void handleSaveLocalSettings(
@@ -1706,6 +1853,7 @@ export function SetupUpdatePanel({
                   <label className="toggle-switch">
                     <input
                       type="checkbox"
+                      aria-label="后台静默自动更新"
                       checked={Boolean(settings.autoInstallUpdate)}
                       onChange={(e) =>
                         void handleSaveLocalSettings(
@@ -1720,37 +1868,8 @@ export function SetupUpdatePanel({
               </div>
             </div>
 
-            <div className="settings-section-label">外观与系统行为</div>
+            <div className="settings-section-label">Windows 系统集成</div>
             <div className="settings-group">
-              <div className="setting-row">
-                <div className="setting-row-info">
-                  <div className="setting-row-title">界面主题</div>
-                  <div className="setting-row-desc">同步应用于面板、轮盘与设置窗口</div>
-                </div>
-                <div className="setting-row-control">
-                  <div className="seg-group" role="group" aria-label="界面主题">
-                    {(
-                      [
-                        { id: "system", label: "跟随系统" },
-                        { id: "light", label: "浅色" },
-                        { id: "dark", label: "深色" },
-                      ] as const
-                    ).map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        className={`seg-btn ${settings.theme === t.id ? "is-active" : ""}`}
-                        onClick={() =>
-                          void handleSaveLocalSettings({ theme: t.id }, `已切换为${t.label}主题`)
-                        }
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
               <div className="setting-row">
                 <div className="setting-row-info">
                   <div className="setting-row-title">开机自启动</div>
@@ -1760,6 +1879,8 @@ export function SetupUpdatePanel({
                   <label className="toggle-switch">
                     <input
                       type="checkbox"
+                      aria-label="开机自启动"
+                      data-testid="toggle-autostart"
                       checked={autostartEnabled}
                       onChange={() => void handleToggleAutostart()}
                     />
@@ -1770,59 +1891,13 @@ export function SetupUpdatePanel({
 
               <div className="setting-row">
                 <div className="setting-row-info">
-                  <div className="setting-row-title">点击外部自动关闭超级面板</div>
-                  <div className="setting-row-desc">需要临时停留时可点面板右上角 📌 固定</div>
-                </div>
-                <div className="setting-row-control">
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={s.autoHideOnBlur !== false}
-                      onChange={(e) =>
-                        void handleTriggerToggle(
-                          { autoHideOnBlur: e.target.checked },
-                          e.target.checked ? "已开启失焦自动关闭" : "已关闭失焦自动关闭",
-                        )
-                      }
-                    />
-                    <span className="toggle-slider" />
-                  </label>
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <div className="setting-row-info">
-                  <div className="setting-row-title">双击 Ctrl 唤起面板</div>
-                  <div className="setting-row-desc">
-                    默认关闭：微信输入法默认使用单按 Ctrl 切换中英文，易产生误触
-                  </div>
-                </div>
-                <div className="setting-row-control">
-                  <label className="toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(s.doubleTapCtrlEnabled)}
-                      onChange={(e) =>
-                        void handleTriggerToggle(
-                          { doubleTapCtrlEnabled: e.target.checked },
-                          e.target.checked ? "已开启双击 Ctrl 唤起" : "已关闭双击 Ctrl 唤起",
-                        )
-                      }
-                    />
-                    <span className="toggle-slider" />
-                  </label>
-                </div>
-              </div>
-
-              <div className="setting-row">
-                <div className="setting-row-info">
-                  <div className="setting-row-title">Windows 系统集成与权限</div>
+                  <div className="setting-row-title">文件右键菜单、开始菜单与管理员权限</div>
                   <div className="setting-row-desc">
                     {isElevated
                       ? "当前已以管理员权限运行"
                       : ahkElevatedAboveSelf
                         ? "检测到管理员权限的 AHK，如需在提权窗口内长按右键可点右侧重启"
-                        : "开始菜单搜索快捷方式、右键菜单与按需提权"}
+                        : "开始菜单搜索快捷方式、文件右键菜单与按需提权"}
                   </div>
                 </div>
                 <div className="setting-row-control">

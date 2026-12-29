@@ -11,7 +11,7 @@ import { SnipOverlay } from "./components/SnipOverlay";
 import { ToolResultPopup } from "./components/ToolResultPopup";
 import { TopmostHud } from "./components/TopmostHud";
 
-import type { SettingsTabId } from "./components/SetupUpdatePanel";
+import { parseSettingsTab } from "./lib/settingsTabs";
 
 declare global {
   interface Window {
@@ -21,21 +21,7 @@ declare global {
   }
 }
 
-const VALID_SETTINGS_TABS: readonly SettingsTabId[] = [
-  "interaction",
-  "search_url",
-  "ask_prompts",
-  "obsidian",
-  "system",
-];
-
-function parseSettingsTab(raw: string | null | undefined): SettingsTabId | undefined {
-  if (!raw) return undefined;
-  const norm = raw.trim().toLowerCase() as SettingsTabId;
-  return VALID_SETTINGS_TABS.includes(norm) ? norm : undefined;
-}
-
-function resolveRootView(): React.ReactElement {
+export function resolveRootView(): React.ReactElement {
   const params = new URLSearchParams(window.location.search);
   const hash = window.location.hash.replace(/^#/, "");
   const view = window.__OMNI_VIEW__ ?? params.get("view") ?? hash.split("/")[0] ?? "super-panel";
@@ -70,6 +56,9 @@ function resolveRootView(): React.ReactElement {
   return <App />;
 }
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>{resolveRootView()}</React.StrictMode>,
-);
+const rootEl = document.getElementById("root");
+if (rootEl) {
+  ReactDOM.createRoot(rootEl).render(
+    <React.StrictMode>{resolveRootView()}</React.StrictMode>,
+  );
+}

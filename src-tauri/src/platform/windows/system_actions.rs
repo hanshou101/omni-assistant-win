@@ -40,7 +40,7 @@ pub fn open_external_url_with_browser(
             .map(|_| ())
             .map_err(|e| format!("使用指定浏览器 ({}) 打开失败: {e}", exe.display()))
     } else if normalized == "custom" {
-        Err("未找到自定义浏览器可执行文件，请在「设置 → 搜索与 URL」检查路径".to_string())
+        Err("未找到自定义浏览器可执行文件，请在「设置 → 搜索与网页」检查路径".to_string())
     } else {
         // Fallback cleanly to system default browser if chosen browser is not installed
         shell_execute_open(raw_url)

@@ -153,6 +153,18 @@ pub fn sync_tray_and_emit_topmost(
                 let _ = submenu.append(&clear_all);
             }
         }
+        if let Ok(sep) = PredefinedMenuItem::separator(&app_for_main) {
+            let _ = submenu.append(&sep);
+        }
+        if let Ok(settings_item) = MenuItem::with_id(
+            &app_for_main,
+            "open_settings_tools",
+            "⚙ 置顶与桌面工具设置...",
+            true,
+            None::<&str>,
+        ) {
+            let _ = submenu.append(&settings_item);
+        }
     });
 }
 

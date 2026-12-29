@@ -27,6 +27,7 @@ interface ContextBannerProps {
   onToggleTopmostDrawer?: () => void;
   onUnpinTopmostWindow?: (hwnd: number) => void;
   onUnpinAllTopmost?: () => void;
+  onOpenToolsSettings?: () => void;
   onCopyPixel?: (hex: string) => void;
   onTogglePin?: () => void;
   onClose?: () => void;
@@ -46,6 +47,7 @@ export function ContextBanner({
   onToggleTopmostDrawer,
   onUnpinTopmostWindow,
   onUnpinAllTopmost,
+  onOpenToolsSettings,
   onCopyPixel,
   onTogglePin,
   onClose,
@@ -179,16 +181,29 @@ export function ContextBanner({
             <span className="panel-topmost-title">
               📌 当前已置顶窗口（{topmostWindows.length} 个）
             </span>
-            {onUnpinAllTopmost && (
-              <button
-                type="button"
-                className="panel-topmost-clear-btn"
-                data-testid="panel-topmost-clear-all-btn"
-                onClick={onUnpinAllTopmost}
-              >
-                🧹 一键取消全部置顶
-              </button>
-            )}
+            <div className="panel-topmost-head-actions">
+              {onOpenToolsSettings && (
+                <button
+                  type="button"
+                  className="panel-topmost-unpin-btn"
+                  data-testid="panel-topmost-settings-btn"
+                  title="打开「桌面工具」设置窗口置顶边框与提示"
+                  onClick={onOpenToolsSettings}
+                >
+                  ⚙ 设置
+                </button>
+              )}
+              {onUnpinAllTopmost && (
+                <button
+                  type="button"
+                  className="panel-topmost-clear-btn"
+                  data-testid="panel-topmost-clear-all-btn"
+                  onClick={onUnpinAllTopmost}
+                >
+                  🧹 一键取消全部置顶
+                </button>
+              )}
+            </div>
           </div>
           <div className="panel-topmost-list">
             {topmostWindows.map((win) => (
