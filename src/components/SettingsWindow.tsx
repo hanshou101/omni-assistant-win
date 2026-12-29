@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_ASK_QUICK_PROMPTS } from "../lib/askPrompts";
+import { parseSettingsTab, type SettingsTabId } from "../lib/settingsTabs";
 import { createTauriBridgeApi, isTauriRuntime, type OmniBridgeApi } from "../lib/tauriBridge";
 import type {
   ActionsConfig,
@@ -9,7 +10,7 @@ import type {
   UpdateCheckResult,
   UpdateProgressEvent,
 } from "../types/protocol";
-import { SetupUpdatePanel, type SettingsTabId } from "./SetupUpdatePanel";
+import { SetupUpdatePanel } from "./SetupUpdatePanel";
 
 const DEFAULT_PREVIEW_ACTIONS: ActionsConfig = {
   version: 1,
@@ -68,18 +69,9 @@ interface SettingsWindowProps {
   initialTab?: SettingsTabId;
 }
 
-const VALID_TABS: readonly SettingsTabId[] = [
-  "interaction",
-  "radial_actions",
-  "search_url",
-  "ask_prompts",
-  "obsidian",
-  "system",
-];
-
 export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowProps) {
   const api = useMemo(() => injectedApi ?? createTauriBridgeApi(), [injectedApi]);
-  const [appVersion, setAppVersion] = useState("0.2.6");
+  const [appVersion, setAppVersion] = useState("0.2.7");
   const [topmostWindows, setTopmostWindows] = useState<TopmostWindowInfo[]>([]);
   const [activeTabOverride, setActiveTabOverride] = useState<SettingsTabId | undefined>(initialTab);
   const [actionsConfig, setActionsConfig] = useState<ActionsConfig>(DEFAULT_PREVIEW_ACTIONS);
@@ -148,9 +140,9 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
         }),
         api.onSettingsNavigate((rawTab) => {
           if (!active) return;
-          const norm = rawTab.trim().toLowerCase() as SettingsTabId;
-          if (VALID_TABS.includes(norm)) {
-            setActiveTabOverride(norm);
+          const parsed = parseSettingsTab(rawTab);
+          if (parsed) {
+            setActiveTabOverride(parsed);
           }
         }),
         api.onUpdateAvailable((info) => {
@@ -185,6 +177,19 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
     }
   }, [api, contextMenuStatus.installed, showToast]);
 
+  const handleUnpinTopmostWindow = useCallback(
+    async (hwnd: number) => {
+      try {
+        const snap = await api.setWindowTopmost(hwnd, false, true);
+        setTopmostWindows(snap.windows ?? []);
+        showToast(true, "已取消该窗口置顶");
+      } catch (err) {
+        showToast(false, `取消置顶失败: ${String(err)}`);
+      }
+    },
+    [api, showToast],
+  );
+
   const handleUnpinAllTopmost = useCallback(async () => {
     try {
       const count = await api.unpinAllTopmostWindows(true);
@@ -211,6 +216,7 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
         latestUpdate={latestUpdate}
         updateProgress={updateProgress}
         topmostWindows={topmostWindows}
+        onUnpinTopmostWindow={(hwnd) => void handleUnpinTopmostWindow(hwnd)}
         onUnpinAllTopmost={() => void handleUnpinAllTopmost()}
         standalone
         initialTab={activeTabOverride ?? initialTab}

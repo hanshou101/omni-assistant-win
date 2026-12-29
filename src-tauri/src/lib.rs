@@ -1924,14 +1924,20 @@ fn update_actions_catalog(
     })
 }
 
+pub const VALID_SETTINGS_TABS: &[&str] = &[
+    "interaction",
+    "radial_actions",
+    "tools",
+    "search_url",
+    "ask_prompts",
+    "obsidian",
+    "system",
+];
+
 fn sanitize_settings_tab(tab: Option<String>) -> Option<String> {
     tab.and_then(|raw| {
         let norm = raw.trim().to_ascii_lowercase();
-        match norm.as_str() {
-            "interaction" | "radial_actions" | "search_url" | "ask_prompts" | "obsidian"
-            | "system" => Some(norm),
-            _ => None,
-        }
+        VALID_SETTINGS_TABS.contains(&norm.as_str()).then_some(norm)
     })
 }
 
@@ -3679,12 +3685,20 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         false,
         None::<&str>,
     )?;
+    let topmost_sep = PredefinedMenuItem::separator(app)?;
+    let topmost_settings = MenuItem::with_id(
+        app,
+        "open_settings_tools",
+        "⚙ 置顶与桌面工具设置...",
+        true,
+        None::<&str>,
+    )?;
     let topmost_submenu = Submenu::with_id_and_items(
         app,
         "submenu_topmost_windows",
         "📌 已置顶窗口 (0)",
         true,
-        &[&topmost_empty],
+        &[&topmost_empty, &topmost_sep, &topmost_settings],
     )?;
 
     // 2) Submenu: Quick Toggles (clean short labels, zero noisy developer notes)
@@ -3916,6 +3930,9 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
             "open_settings" => {
                 spawn_open_or_focus_settings_window(app, None);
+            }
+            "open_settings_tools" => {
+                spawn_open_or_focus_settings_window(app, Some("tools".to_string()));
             }
             "start_snip" => {
                 let app_clone = app.clone();
@@ -5207,18 +5224,39 @@ mod lib_tests {
     }
 
     #[test]
-    fn sanitize_settings_tab_allows_known_tabs_and_rejects_invalid() {
-        for valid in [
-            "interaction",
-            "search_url",
-            "ask_prompts",
-            "obsidian",
-            "system",
-            "  ASK_PROMPTS ",
-        ] {
-            assert!(sanitize_settings_tab(Some(valid.into())).is_some());
+    fn sanitize_settings_tab_allows_all_seven_tabs_and_rejects_invalid() {
+        assert_eq!(
+            VALID_SETTINGS_TABS,
+            &[
+                "interaction",
+                "radial_actions",
+                "tools",
+                "search_url",
+                "ask_prompts",
+                "obsidian",
+                "system",
+            ]
+        );
+        for valid in VALID_SETTINGS_TABS {
+            assert_eq!(
+                sanitize_settings_tab(Some((*valid).to_string())),
+                Some((*valid).to_string())
+            );
         }
+        assert_eq!(
+            sanitize_settings_tab(Some("  TOOLS ".into())),
+            Some("tools".into())
+        );
+        assert_eq!(
+            sanitize_settings_tab(Some("  RADIAL_ACTIONS ".into())),
+            Some("radial_actions".into())
+        );
+        assert_eq!(
+            sanitize_settings_tab(Some("  ASK_PROMPTS ".into())),
+            Some("ask_prompts".into())
+        );
         assert_eq!(sanitize_settings_tab(Some("unknown".into())), None);
+        assert_eq!(sanitize_settings_tab(Some("   ".into())), None);
         assert_eq!(sanitize_settings_tab(None), None);
     }
 }

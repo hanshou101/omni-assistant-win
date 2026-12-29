@@ -44,6 +44,11 @@ describe("v0.2.5 Quick Search Popup & OCR/QR Side Tool Popup", () => {
       );
     });
 
+    // OCR settings moved cleanly out of search_url into the Desktop Tools tab
+    expect(screen.queryByTestId("select-ocr-popup-mode")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("settings-tab-tools"));
+    await screen.findByTestId("settings-tools-page");
+
     // OCR side popup mode & auto-copy toggle
     const ocrModeSel = screen.getByTestId("select-ocr-popup-mode");
     expect(ocrModeSel).toHaveValue("side_popup");

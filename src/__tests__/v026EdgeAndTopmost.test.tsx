@@ -277,8 +277,8 @@ describe("v0.2.6 TopMost Floating Undo HUD, Panel Inventory & Settings Controls"
     expect(await screen.findByTestId("panel-topmost-badge")).toHaveTextContent("📌 已置顶 1");
     unmount();
 
-    // Standalone Settings window TopMost visual preferences
-    render(<SettingsWindow api={api} initialTab="interaction" />);
+    // Standalone Settings window TopMost visual preferences (hosted in Desktop Tools tab since v0.2.7)
+    render(<SettingsWindow api={api} initialTab="tools" />);
     await screen.findByTestId("settings-topmost-group");
 
     await user.click(screen.getByTestId("toggle-topmost-border"));

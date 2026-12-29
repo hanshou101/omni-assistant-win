@@ -7,7 +7,8 @@ import { FileProcessPanel } from "./components/FileProcessPanel";
 import { LongTextModal } from "./components/LongTextModal";
 import { OcrPanel } from "./components/OcrPanel";
 import { QrPanel } from "./components/QrPanel";
-import { SetupUpdatePanel, type SettingsTabId } from "./components/SetupUpdatePanel";
+import { SetupUpdatePanel } from "./components/SetupUpdatePanel";
+import type { SettingsTabId } from "./lib/settingsTabs";
 import { StatusBar } from "./components/StatusBar";
 import { VlmBubblePanel } from "./components/VlmBubblePanel";
 import { DEFAULT_ASK_QUICK_PROMPTS } from "./lib/askPrompts";
@@ -291,7 +292,7 @@ export function App({ api: injectedApi }: AppProps) {
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
   const directResultModalRef = useRef<boolean>(false);
-  const [appVersion, setAppVersion] = useState("0.2.6");
+  const [appVersion, setAppVersion] = useState("0.2.7");
   const [topmostWindows, setTopmostWindows] = useState<TopmostWindowInfo[]>([]);
   const [foregroundIsTopmost, setForegroundIsTopmost] = useState(false);
   const [topmostDrawerOpen, setTopmostDrawerOpen] = useState(false);
@@ -479,7 +480,7 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
-          setAppVersion(boot.appVersion ?? "0.2.6");
+          setAppVersion(boot.appVersion ?? "0.2.7");
           setAhkDetected(Boolean(boot.ahkDetected));
           setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
           setIsElevated(Boolean(boot.isElevated));
@@ -1157,6 +1158,7 @@ export function App({ api: injectedApi }: AppProps) {
           latestUpdate={latestUpdate}
           updateProgress={updateProgress}
           topmostWindows={topmostWindows}
+          onUnpinTopmostWindow={(hwnd) => void handleUnpinTopmostWindow(hwnd)}
           onUnpinAllTopmost={() => void handleUnpinAllTopmost()}
           initialTab={subpanel.initialTab}
           toast={toast}
@@ -1197,6 +1199,7 @@ export function App({ api: injectedApi }: AppProps) {
         onToggleTopmostDrawer={() => setTopmostDrawerOpen((v) => !v)}
         onUnpinTopmostWindow={(hwnd) => void handleUnpinTopmostWindow(hwnd)}
         onUnpinAllTopmost={() => void handleUnpinAllTopmost()}
+        onOpenToolsSettings={() => handleOpenSettingsTab("tools")}
         onCopyPixel={(hex) => void handleCopyText(hex, `色值 ${hex}`)}
         onTogglePin={() => void handleTogglePin()}
         onClose={() => void api.hidePanelAndRestoreFocus()}
