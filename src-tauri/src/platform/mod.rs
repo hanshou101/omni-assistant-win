@@ -31,6 +31,16 @@ pub struct CapturedContext {
     pub is_own_window: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadialLiveState {
+    Active {
+        scale_factor_pct: u32,
+        latest_move: Option<RadialMoveUpdate>,
+    },
+    Inactive,
+    Unsupported,
+}
+
 pub struct MouseHookHandle {
     #[cfg(windows)]
     inner: windows::mouse_hook::WinMouseHook,
@@ -63,6 +73,17 @@ impl MouseHookHandle {
     pub fn cancel_radial(&self) {
         #[cfg(windows)]
         self.inner.cancel_radial();
+    }
+
+    pub fn radial_live_state(&self) -> RadialLiveState {
+        #[cfg(windows)]
+        {
+            self.inner.radial_live_state()
+        }
+        #[cfg(not(windows))]
+        {
+            RadialLiveState::Unsupported
+        }
     }
 
     pub fn is_raw_input_active(&self) -> bool {

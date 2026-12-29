@@ -1012,6 +1012,22 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
             let scale = (placement.scale_factor_pct as f64 / 100.0).max(0.5);
             let context_label = format_radial_context_label(&captured.payload);
 
+            // Synchronize with live hook state AFTER context capture so we never flash a wheel
+            // after an early release, and never overwrite fresh pointer movement with a stale
+            // frame-0 `initial_move` snapshot!
+            let live_move_now = match state
+                .mouse_hook
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|h| h.radial_live_state()))
+            {
+                Some(platform::RadialLiveState::Inactive) => return,
+                Some(platform::RadialLiveState::Active { latest_move, .. }) => {
+                    latest_move.or(initial_move)
+                }
+                _ => initial_move,
+            };
+
             let open_payload = RadialOpenPayload {
                 mode,
                 slots: slots.clone(),
@@ -1021,7 +1037,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                 window_size: placement.logical_size,
                 theme,
                 is_clamped: placement.is_clamped,
-                initial_move: initial_move.map(|upd| RadialMovePayload {
+                initial_move: live_move_now.map(|upd| RadialMovePayload {
                     dx: ((upd.dx as f64) / scale).round() as i32,
                     dy: ((upd.dy as f64) / scale).round() as i32,
                     sector: upd.sector,
@@ -1043,7 +1059,30 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
             }
 
             let app_for_main = app.clone();
+            let state_for_main = Arc::clone(state);
             let _ = app.run_on_main_thread(move || {
+                let mut payload = open_payload;
+                match state_for_main
+                    .mouse_hook
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|h| h.radial_live_state()))
+                {
+                    Some(platform::RadialLiveState::Inactive) => return,
+                    Some(platform::RadialLiveState::Active {
+                        latest_move: Some(upd),
+                        ..
+                    }) => {
+                        payload.initial_move = Some(RadialMovePayload {
+                            dx: ((upd.dx as f64) / scale).round() as i32,
+                            dy: ((upd.dy as f64) / scale).round() as i32,
+                            sector: upd.sector,
+                            armed: upd.armed,
+                            outer_unlocked: upd.outer_unlocked,
+                        });
+                    }
+                    _ => {}
+                }
                 if let Some(win) = app_for_main.get_webview_window(RADIAL_MENU_LABEL) {
                     let _ = win.set_focusable(false);
                     let _ = win.set_size(PhysicalSize::new(
@@ -1051,7 +1090,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                         placement.size as u32,
                     ));
                     let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
-                    let _ = win.emit(EVENT_RADIAL_OPEN, &open_payload);
+                    let _ = win.emit(EVENT_RADIAL_OPEN, &payload);
                     // Shown with `focus: false` (`SW_SHOWNOACTIVATE`) + `WS_EX_NOACTIVATE`:
                     // NEVER steals foreground focus from Chrome while RButton is held, so AHK
                     // scripts using default `CoordMode, Mouse, Window` see zero coordinate jump
@@ -1135,6 +1174,19 @@ fn emit_radial_move_update(app: &AppHandle, state: &Arc<AppState>, upd: RadialMo
         .lock()
         .ok()
         .and_then(|g| g.as_ref().map(|s| s.scale_factor))
+        .or_else(|| {
+            state
+                .mouse_hook
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|h| h.radial_live_state()))
+                .and_then(|st| match st {
+                    platform::RadialLiveState::Active {
+                        scale_factor_pct, ..
+                    } => Some(scale_factor_pct as f64 / 100.0),
+                    _ => None,
+                })
+        })
         .unwrap_or(1.0)
         .max(0.5);
     let payload = RadialMovePayload {
