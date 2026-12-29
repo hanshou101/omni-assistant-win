@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
@@ -28,11 +28,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::core::gesture::{
     CtrlKeyEvent, DoubleTapCtrlMachine, GestureConfig, LongRightClickMode, MiddleButtonMode,
-    MouseEvent, MouseGestureMachine, RadialHookEvent, SideButtonMode, SideButtonTrigger,
-    TriggerActivation,
+    MouseEvent, MouseGestureMachine, RadialHookEvent, RadialMoveUpdate, SideButtonMode,
+    SideButtonTrigger, TriggerActivation,
 };
 use crate::core::protocol::{ScreenRect, TriggerSource};
 use crate::platform::windows::foreground;
+use crate::platform::RadialLiveState;
+
+type LiveRadialSnapshot = Option<(u32, Option<RadialMoveUpdate>)>;
 
 const RAW_INPUT_WND_CLASS: PCWSTR = w!("OmniAssistantRawInputSinkV1");
 const WM_OMNI_CANCEL_RADIAL: u32 = WM_APP + 42;
@@ -248,13 +251,15 @@ struct HookThreadState {
     shared_cfg: Arc<SharedHookConfig>,
     own_ui: Arc<SharedOwnUiGuard>,
     ahk_detected: Arc<AtomicBool>,
+    live_radial: Arc<Mutex<LiveRadialSnapshot>>,
     trigger_tx: mpsc::SyncSender<TriggerActivation>,
     radial_lifecycle_tx: mpsc::SyncSender<RadialHookEvent>,
-    radial_move_tx: mpsc::SyncSender<(i32, i32, Option<usize>)>,
+    radial_move_tx: mpsc::SyncSender<RadialMoveUpdate>,
     on_coexist_right_up: Arc<dyn Fn() + Send + Sync>,
     start_instant: Instant,
     active_timer_id: usize,
     last_move_emit_ms: u64,
+    last_move_state: (Option<usize>, bool, bool),
 }
 
 impl HookThreadState {
@@ -301,15 +306,45 @@ impl HookThreadState {
         }
         if let Some(radial_ev) = decision.radial {
             match radial_ev {
-                RadialHookEvent::Moved { dx, dy, sector } => {
-                    // Coalesce high-polling mouse updates to ~120fps max so UI stays buttery smooth
+                RadialHookEvent::Moved(upd) => {
+                    if let Ok(mut guard) = self.live_radial.lock() {
+                        if let Some((_, ref mut latest)) = *guard {
+                            *latest = Some(upd);
+                        }
+                    }
+                    // Always emit immediately when sector / armed / outer_unlocked transitions;
+                    // coalesce intra-state coordinate jitters to ~120fps max so UI stays buttery smooth.
                     let now = self.now_ms();
-                    if now.saturating_sub(self.last_move_emit_ms) >= 8 {
+                    let next_state = (upd.sector, upd.armed, upd.outer_unlocked);
+                    if next_state != self.last_move_state
+                        || now.saturating_sub(self.last_move_emit_ms) >= 8
+                    {
                         self.last_move_emit_ms = now;
-                        let _ = self.radial_move_tx.try_send((dx, dy, sector));
+                        self.last_move_state = next_state;
+                        let _ = self.radial_move_tx.try_send(upd);
                     }
                 }
                 lifecycle_ev => {
+                    match &lifecycle_ev {
+                        RadialHookEvent::Started {
+                            placement,
+                            initial_move,
+                            ..
+                        } => {
+                            if let Ok(mut guard) = self.live_radial.lock() {
+                                *guard = Some((placement.scale_factor_pct, *initial_move));
+                            }
+                            self.last_move_state = initial_move
+                                .map(|m| (m.sector, m.armed, m.outer_unlocked))
+                                .unwrap_or((None, true, true));
+                        }
+                        RadialHookEvent::Committed { .. } | RadialHookEvent::Cancelled => {
+                            if let Ok(mut guard) = self.live_radial.lock() {
+                                *guard = None;
+                            }
+                        }
+                        RadialHookEvent::ReleaseArmed { .. } | RadialHookEvent::Moved(_) => {}
+                    }
                     let _ = self.radial_lifecycle_tx.try_send(lifecycle_ev);
                 }
             }
@@ -324,6 +359,10 @@ impl HookThreadState {
 static TRACKING_MOTION: AtomicBool = AtomicBool::new(false);
 static RADIAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static INSPECT_WHEEL: AtomicBool = AtomicBool::new(false);
+/// Opt-in automated E2E harness flag (`OMNI_TEST_ALLOW_INJECTED_MOUSE=1`): allows synthetic
+/// `SendInput` button events to exercise the real `WH_MOUSE_LL` radial state machine while keeping
+/// `WM_MOUSEWHEEL` injected detection intact. Always `false` in normal user runs.
+static ALLOW_INJECTED_BUTTONS_FOR_TEST: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HOOK_STATE: RefCell<Option<HookThreadState>> = const { RefCell::new(None) };
@@ -333,6 +372,7 @@ pub struct WinMouseHook {
     thread_id: Arc<AtomicU32>,
     shared_cfg: Arc<SharedHookConfig>,
     own_ui: Arc<SharedOwnUiGuard>,
+    live_radial: Arc<Mutex<LiveRadialSnapshot>>,
     raw_input_active: Arc<AtomicBool>,
     ahk_watcher_stop: Arc<AtomicBool>,
 }
@@ -348,18 +388,19 @@ impl WinMouseHook {
     where
         F: Fn(TriggerActivation) + Send + 'static,
         R: Fn(RadialHookEvent) + Send + 'static,
-        M: Fn(i32, i32, Option<usize>) + Send + 'static,
+        M: Fn(RadialMoveUpdate) + Send + 'static,
         G: Fn() + Send + Sync + 'static,
     {
         let shared_cfg = Arc::new(SharedHookConfig::new(config));
         let own_ui = Arc::new(SharedOwnUiGuard::new());
+        let live_radial = Arc::new(Mutex::new(None));
         let thread_id = Arc::new(AtomicU32::new(0));
         let raw_input_active = Arc::new(AtomicBool::new(false));
         let ahk_detected = Arc::new(AtomicBool::new(foreground::is_autohotkey_running()));
         let ahk_watcher_stop = Arc::new(AtomicBool::new(false));
         let (trigger_tx, trigger_rx) = mpsc::sync_channel::<TriggerActivation>(16);
         let (radial_lifecycle_tx, radial_lifecycle_rx) = mpsc::sync_channel::<RadialHookEvent>(32);
-        let (radial_move_tx, radial_move_rx) = mpsc::sync_channel::<(i32, i32, Option<usize>)>(4);
+        let (radial_move_tx, radial_move_rx) = mpsc::sync_channel::<RadialMoveUpdate>(4);
         let on_coexist_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(on_coexist_right_up);
 
         // Background AHK observer (every 5s)
@@ -404,8 +445,8 @@ impl WinMouseHook {
         std::thread::Builder::new()
             .name("omni-radial-move-worker".to_string())
             .spawn(move || {
-                while let Ok((dx, dy, sector)) = radial_move_rx.recv() {
-                    on_radial_move(dx, dy, sector);
+                while let Ok(upd) = radial_move_rx.recv() {
+                    on_radial_move(upd);
                 }
             })
             .map_err(|e| format!("failed to spawn radial move worker thread: {e}"))?;
@@ -413,6 +454,7 @@ impl WinMouseHook {
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
         let cfg_clone = Arc::clone(&shared_cfg);
         let own_ui_clone = Arc::clone(&own_ui);
+        let live_radial_clone = Arc::clone(&live_radial);
         let tid_clone = Arc::clone(&thread_id);
         let raw_active_clone = Arc::clone(&raw_input_active);
         let ahk_clone = Arc::clone(&ahk_detected);
@@ -432,6 +474,10 @@ impl WinMouseHook {
                 TRACKING_MOTION.store(false, Ordering::Relaxed);
                 RADIAL_ACTIVE.store(false, Ordering::Relaxed);
                 INSPECT_WHEEL.store(false, Ordering::Relaxed);
+                let allow_inj_test = std::env::var("OMNI_TEST_ALLOW_INJECTED_MOUSE")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+                ALLOW_INJECTED_BUTTONS_FOR_TEST.store(allow_inj_test, Ordering::Relaxed);
                 HOOK_STATE.with(|slot| {
                     *slot.borrow_mut() = Some(HookThreadState {
                         machine,
@@ -439,6 +485,7 @@ impl WinMouseHook {
                         shared_cfg: cfg_clone,
                         own_ui: own_ui_clone,
                         ahk_detected: ahk_clone,
+                        live_radial: live_radial_clone,
                         trigger_tx,
                         radial_lifecycle_tx,
                         radial_move_tx,
@@ -446,6 +493,7 @@ impl WinMouseHook {
                         start_instant: Instant::now(),
                         active_timer_id: 0,
                         last_move_emit_ms: 0,
+                        last_move_state: (None, true, true),
                     });
                 });
 
@@ -506,6 +554,9 @@ impl WinMouseHook {
                         HOOK_STATE.with(|slot| {
                             if let Some(state) = slot.borrow_mut().as_mut() {
                                 state.machine.cancel_hover_radial();
+                                if let Ok(mut guard) = state.live_radial.lock() {
+                                    *guard = None;
+                                }
                                 TRACKING_MOTION
                                     .store(state.machine.is_tracking_motion(), Ordering::Relaxed);
                                 RADIAL_ACTIVE
@@ -537,6 +588,7 @@ impl WinMouseHook {
                 TRACKING_MOTION.store(false, Ordering::Relaxed);
                 RADIAL_ACTIVE.store(false, Ordering::Relaxed);
                 INSPECT_WHEEL.store(false, Ordering::Relaxed);
+                ALLOW_INJECTED_BUTTONS_FOR_TEST.store(false, Ordering::Relaxed);
                 HOOK_STATE.with(|slot| {
                     *slot.borrow_mut() = None;
                 });
@@ -551,9 +603,20 @@ impl WinMouseHook {
             thread_id,
             shared_cfg,
             own_ui,
+            live_radial,
             raw_input_active,
             ahk_watcher_stop,
         })
+    }
+
+    pub fn radial_live_state(&self) -> RadialLiveState {
+        match self.live_radial.lock().ok().and_then(|g| *g) {
+            Some((scale_factor_pct, latest_move)) => RadialLiveState::Active {
+                scale_factor_pct,
+                latest_move,
+            },
+            None => RadialLiveState::Inactive,
+        }
     }
 
     pub fn update_config(&self, config: GestureConfig) {
@@ -679,7 +742,7 @@ unsafe extern "system" fn raw_input_wnd_proc(
                         state.sync_config();
                         state
                             .machine
-                            .set_dpi_scale_pct(foreground::get_dpi_scale_pct_at(
+                            .set_active_monitor(foreground::monitor_work_area_at(
                                 cursor.x, cursor.y,
                             ));
                     }
@@ -849,7 +912,8 @@ unsafe extern "system" fn low_level_mouse_proc(
     let info = &*(l_param.0 as *const MSLLHOOKSTRUCT);
     let x = info.pt.x;
     let y = info.pt.y;
-    let injected = (info.flags & LLMHF_INJECTED) != 0;
+    let raw_injected = (info.flags & LLMHF_INJECTED) != 0;
+    let injected = raw_injected && !ALLOW_INJECTED_BUTTONS_FOR_TEST.load(Ordering::Relaxed);
     let xbutton = ((info.mouseData >> 16) & 0xFFFF) as u16;
 
     let swallow = HOOK_STATE.with(|slot| {
@@ -864,7 +928,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             state.sync_config();
             state
                 .machine
-                .set_dpi_scale_pct(foreground::get_dpi_scale_pct_at(x, y));
+                .set_active_monitor(foreground::monitor_work_area_at(x, y));
             if state.ctrl_machine.is_enabled() {
                 let now_ms = state.now_ms();
                 let _ = state

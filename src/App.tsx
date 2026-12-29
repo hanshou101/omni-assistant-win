@@ -26,6 +26,7 @@ import type {
   OcrResultPayload,
   OpenVlmBubblePayload,
   QrScanResult,
+  TopmostWindowInfo,
   UpdateAskPreferencesRequest,
   UpdateCheckResult,
   UpdateProgressEvent,
@@ -290,7 +291,10 @@ export function App({ api: injectedApi }: AppProps) {
   const [toast, setToast] = useState<{ ok: boolean; message: string } | null>(null);
   const [subpanel, setSubpanel] = useState<ActiveSubpanel | null>(null);
   const directResultModalRef = useRef<boolean>(false);
-  const [appVersion, setAppVersion] = useState("0.2.5");
+  const [appVersion, setAppVersion] = useState("0.2.6");
+  const [topmostWindows, setTopmostWindows] = useState<TopmostWindowInfo[]>([]);
+  const [foregroundIsTopmost, setForegroundIsTopmost] = useState(false);
+  const [topmostDrawerOpen, setTopmostDrawerOpen] = useState(false);
   const [compactMode, setCompactMode] = useState(false);
   const [reverseOrder, setReverseOrder] = useState(false);
   const suppressWheelUntilRef = useRef<number>(0);
@@ -475,7 +479,7 @@ export function App({ api: injectedApi }: AppProps) {
           setBridgeStatus(boot.bridgeStatus);
           setContextMenuStatus(boot.contextMenuStatus);
           setSettings(boot.settings);
-          setAppVersion(boot.appVersion ?? "0.2.5");
+          setAppVersion(boot.appVersion ?? "0.2.6");
           setAhkDetected(Boolean(boot.ahkDetected));
           setAhkElevatedAboveSelf(Boolean(boot.ahkElevatedAboveSelf));
           setIsElevated(Boolean(boot.isElevated));
@@ -483,6 +487,8 @@ export function App({ api: injectedApi }: AppProps) {
           setAutostartEnabled(Boolean(boot.autostartEnabled));
           setPanelPinned(Boolean(boot.panelPinned));
           setLatestUpdate(boot.latestUpdate ?? null);
+          setTopmostWindows(boot.topmostWindows ?? []);
+          setForegroundIsTopmost(Boolean(boot.foregroundIsTopmost));
         } catch (err) {
           if (active) showToast(false, `初始化状态加载失败: ${String(err)}`);
         }
@@ -539,6 +545,13 @@ export function App({ api: injectedApi }: AppProps) {
         api.onUpdateProgress((prog) => {
           setUpdateProgress(prog);
         }),
+        api.onTopmostUpdated((snap) => {
+          setTopmostWindows(snap.windows ?? []);
+          setForegroundIsTopmost(Boolean(snap.foregroundIsTopmost));
+          if (!snap.windows || snap.windows.length === 0) {
+            setTopmostDrawerOpen(false);
+          }
+        }),
       ]);
       unlisteners.push(...subs);
     };
@@ -552,9 +565,26 @@ export function App({ api: injectedApi }: AppProps) {
     };
   }, [api, applyExecutionResult, injectedApi, showToast]);
 
+  // Dynamically reflect live TopMost state on the `win-toggle-topmost` action label
+  const effectiveActionsConfig = useMemo<ActionsConfig>(() => {
+    if (!foregroundIsTopmost) return actionsConfig;
+    return {
+      ...actionsConfig,
+      actions: actionsConfig.actions.map((act) =>
+        act.id === "win-toggle-topmost"
+          ? {
+              ...act,
+              name: "📌 取消当前窗口置顶",
+              description: "当前前景窗口已处于置顶状态，点击或回车立即取消置顶",
+            }
+          : act,
+      ),
+    };
+  }, [actionsConfig, foregroundIsTopmost]);
+
   const funnel = useMemo(
-    () => buildActionFunnel(actionsConfig, context.kind, query, activeTab),
-    [actionsConfig, context.kind, query, activeTab],
+    () => buildActionFunnel(effectiveActionsConfig, context.kind, query, activeTab),
+    [effectiveActionsConfig, context.kind, query, activeTab],
   );
 
   useEffect(() => {
@@ -916,6 +946,35 @@ export function App({ api: injectedApi }: AppProps) {
     [api, openSubpanelExpanded, showToast],
   );
 
+  const handleUnpinTopmostWindow = useCallback(
+    async (hwnd: number) => {
+      try {
+        const snap = await api.setWindowTopmost(hwnd, false, true);
+        setTopmostWindows(snap.windows ?? []);
+        setForegroundIsTopmost(Boolean(snap.foregroundIsTopmost));
+        if (!snap.windows || snap.windows.length === 0) {
+          setTopmostDrawerOpen(false);
+        }
+        showToast(true, "已取消该窗口置顶");
+      } catch (err) {
+        showToast(false, `取消置顶失败: ${String(err)}`);
+      }
+    },
+    [api, showToast],
+  );
+
+  const handleUnpinAllTopmost = useCallback(async () => {
+    try {
+      const count = await api.unpinAllTopmostWindows(true);
+      setTopmostWindows([]);
+      setForegroundIsTopmost(false);
+      setTopmostDrawerOpen(false);
+      showToast(true, count > 0 ? `已一键取消全部 ${count} 个窗口置顶` : "当前无已置顶窗口");
+    } catch (err) {
+      showToast(false, `一键取消置顶失败: ${String(err)}`);
+    }
+  }, [api, showToast]);
+
   const handleCycleTheme = async () => {
     const order: LocalSettings["theme"][] = ["system", "light", "dark"];
     const nextTheme = order[(order.indexOf(settings.theme) + 1) % order.length];
@@ -986,6 +1045,20 @@ export function App({ api: injectedApi }: AppProps) {
           {context.kind === "text" || context.kind === "url" ? "滚轮 / Space" : "滚轮切项 · Space/1-6"}
         </span>
         <div className="compact-util-btns">
+          {topmostWindows.length > 0 && (
+            <button
+              type="button"
+              className="compact-util-btn is-topmost-btn"
+              data-testid="compact-topmost-btn"
+              onClick={() => {
+                setTopmostDrawerOpen(true);
+                expandToFullPanel();
+              }}
+              title={`当前有 ${topmostWindows.length} 个已置顶窗口，点击展开管理`}
+            >
+              📌 {topmostWindows.length}
+            </button>
+          )}
           {(context.kind === "text" || context.kind === "url") && (
             <button
               type="button"
@@ -1083,6 +1156,8 @@ export function App({ api: injectedApi }: AppProps) {
           autostartEnabled={autostartEnabled}
           latestUpdate={latestUpdate}
           updateProgress={updateProgress}
+          topmostWindows={topmostWindows}
+          onUnpinAllTopmost={() => void handleUnpinAllTopmost()}
           initialTab={subpanel.initialTab}
           toast={toast}
           onActionsConfigChanged={setActionsConfig}
@@ -1117,6 +1192,11 @@ export function App({ api: injectedApi }: AppProps) {
         autoHideOnBlur={autoHideOnBlur}
         showElevatedAhkHint={showElevatedAhkHint}
         availableUpdate={latestUpdate}
+        topmostWindows={topmostWindows}
+        topmostDrawerOpen={topmostDrawerOpen}
+        onToggleTopmostDrawer={() => setTopmostDrawerOpen((v) => !v)}
+        onUnpinTopmostWindow={(hwnd) => void handleUnpinTopmostWindow(hwnd)}
+        onUnpinAllTopmost={() => void handleUnpinAllTopmost()}
         onCopyPixel={(hex) => void handleCopyText(hex, `色值 ${hex}`)}
         onTogglePin={() => void handleTogglePin()}
         onClose={() => void api.hidePanelAndRestoreFocus()}

@@ -114,6 +114,7 @@ export interface RadialSlotItem {
   subtitle: string;
   icon: string;
   isOpenPanel: boolean;
+  isActiveState?: boolean;
 }
 
 export interface RadialOpenPayload {
@@ -124,6 +125,7 @@ export interface RadialOpenPayload {
   hoverTriggerPx: number;
   windowSize: number;
   theme: "system" | "light" | "dark" | string;
+  isClamped?: boolean;
   initialMove?: RadialMovePayload;
 }
 
@@ -131,6 +133,8 @@ export interface RadialMovePayload {
   dx: number;
   dy: number;
   sector: number | null;
+  armed?: boolean;
+  outerUnlocked?: boolean;
 }
 
 export interface RadialModePayload {
@@ -295,6 +299,34 @@ export interface LocalSettings {
   ocrAutoCopy?: boolean;
   ocrPopupWidth?: number;
   ocrPopupHeight?: number;
+  topmostHudEnabled?: boolean;
+  topmostBorderEnabled?: boolean;
+  topmostBadgeEnabled?: boolean;
+  topmostBorderColor?: string;
+}
+
+export interface TopmostWindowInfo {
+  hwnd: number;
+  title: string;
+  exe: string;
+  pid: number;
+  managedByUs: boolean;
+  isMinimized?: boolean;
+}
+
+export interface TopmostHudPayload {
+  hwnd: number;
+  isTopmost: boolean;
+  appName: string;
+  windowTitle: string;
+  theme: "system" | "light" | "dark" | string;
+  sequence: number;
+  summaryMessage?: string;
+}
+
+export interface TopmostStateSnapshot {
+  windows: TopmostWindowInfo[];
+  foregroundIsTopmost: boolean;
 }
 
 export interface UpdateCheckResult {
@@ -370,6 +402,8 @@ export interface BootstrapState {
   panelPinned?: boolean;
   autostartEnabled?: boolean;
   latestUpdate?: UpdateCheckResult | null;
+  topmostWindows?: TopmostWindowInfo[];
+  foregroundIsTopmost?: boolean;
 }
 
 export interface ExecuteActionRequest {

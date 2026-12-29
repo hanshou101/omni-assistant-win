@@ -14,6 +14,7 @@ import type {
   ContextMenuStatus,
   LocalSettings,
   ObsidianVaultInfo,
+  TopmostWindowInfo,
   UpdateAskPreferencesRequest,
   UpdateCheckResult,
   UpdateProgressEvent,
@@ -42,6 +43,8 @@ interface SetupUpdatePanelProps {
   autostartEnabled: boolean;
   latestUpdate: UpdateCheckResult | null;
   updateProgress: UpdateProgressEvent | null;
+  topmostWindows?: TopmostWindowInfo[];
+  onUnpinAllTopmost?: () => void;
   standalone?: boolean;
   initialTab?: SettingsTabId;
   toast?: { ok: boolean; message: string } | null;
@@ -76,6 +79,8 @@ export function SetupUpdatePanel({
   autostartEnabled,
   latestUpdate,
   updateProgress,
+  topmostWindows = [],
+  onUnpinAllTopmost,
   standalone = false,
   initialTab = "interaction",
   toast = null,
@@ -665,6 +670,153 @@ export function SetupUpdatePanel({
                   >
                     ↩ 切回老方式
                   </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-section-label">窗口置顶感知与视觉标识</div>
+            <div className="settings-group" data-testid="settings-topmost-group">
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">置顶切换弹出非抢焦撤销提示条</div>
+                  <div className="setting-row-desc">
+                    通过轮盘或面板置顶任意窗口时，在屏幕顶部弹出轻量提示并附带「撤销」按钮，误操作 0.5 秒一键退回
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="置顶切换弹出撤销提示条"
+                      data-testid="toggle-topmost-hud"
+                      checked={settings.topmostHudEnabled !== false}
+                      onChange={(e) =>
+                        void handleSaveLocalSettings(
+                          { topmostHudEnabled: e.target.checked },
+                          e.target.checked ? "已开启置顶撤销提示条" : "已关闭置顶撤销提示条",
+                        )
+                      }
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">为已置顶窗口显示边框</div>
+                  <div className="setting-row-desc">
+                    为每个置顶中的窗口绘制透鼠标彩色细边框，一眼分辨哪些窗口处于置顶状态，绝不拦截点击
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="为已置顶窗口显示边框"
+                      data-testid="toggle-topmost-border"
+                      checked={settings.topmostBorderEnabled !== false}
+                      onChange={(e) =>
+                        void handleSaveLocalSettings(
+                          { topmostBorderEnabled: e.target.checked },
+                          e.target.checked ? "已开启置顶窗口彩色边框" : "已关闭置顶窗口彩色边框",
+                        )
+                      }
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">窗口顶部显示可点「📌 已置顶」徽章</div>
+                  <div className="setting-row-desc">
+                    避开标题栏右上角三键区，悬停提示并左键单击即可直接取消该窗口置顶
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <label className="toggle-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="显示已置顶窗口顶部徽章"
+                      data-testid="toggle-topmost-badge"
+                      checked={settings.topmostBadgeEnabled !== false}
+                      onChange={(e) =>
+                        void handleSaveLocalSettings(
+                          { topmostBadgeEnabled: e.target.checked },
+                          e.target.checked ? "已开启顶部已置顶徽章" : "已关闭顶部已置顶徽章",
+                        )
+                      }
+                    />
+                    <span className="toggle-slider" />
+                  </label>
+                </div>
+              </div>
+
+              <div className="setting-row is-subrow">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">边框与徽章强调色</div>
+                  <div className="setting-row-desc">
+                    选择与当前桌面壁纸对比度最清晰的标识颜色（实时生效，无需重启）
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  <div className="topmost-color-swatches" role="radiogroup" aria-label="置顶边框颜色">
+                    {[
+                      { hex: "#2F81F7", label: "科技蓝" },
+                      { hex: "#F59E0B", label: "琥珀金" },
+                      { hex: "#10B981", label: "翡翠绿" },
+                      { hex: "#EF4444", label: "珊瑚红" },
+                      { hex: "#8B5CF6", label: "极光紫" },
+                    ].map((c) => {
+                      const active =
+                        (settings.topmostBorderColor ?? "#2F81F7").toUpperCase() === c.hex;
+                      return (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          aria-label={c.label}
+                          title={`${c.label} (${c.hex})`}
+                          data-testid={`topmost-color-${c.hex.slice(1)}`}
+                          className={`topmost-color-swatch ${active ? "is-selected" : ""}`}
+                          style={{ backgroundColor: c.hex }}
+                          onClick={() =>
+                            void handleSaveLocalSettings(
+                              { topmostBorderColor: c.hex },
+                              `置顶标识强调色已切换为${c.label}`,
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="setting-row is-subrow">
+                <div className="setting-row-info">
+                  <div className="setting-row-title">
+                    当前已置顶窗口：{topmostWindows.length} 个
+                  </div>
+                  <div className="setting-row-desc">
+                    也可随时在右下角系统托盘右键「📌 已置顶窗口」或超级面板顶部徽章中查看与取消
+                  </div>
+                </div>
+                <div className="setting-row-control">
+                  {onUnpinAllTopmost && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      data-testid="settings-unpin-all-btn"
+                      disabled={topmostWindows.length === 0}
+                      onClick={onUnpinAllTopmost}
+                    >
+                      🧹 一键取消全部置顶
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

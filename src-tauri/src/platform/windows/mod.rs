@@ -7,6 +7,7 @@ pub mod registry;
 pub mod screen_capture;
 pub mod shell_windows;
 pub mod system_actions;
+pub mod topmost_overlay;
 pub mod uia_probe;
 pub mod webview_memory;
 

@@ -1,7 +1,9 @@
+use std::collections::HashSet;
 use std::ffi::c_void;
 
 use windows::core::{w, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, MonitorFromPoint, ReleaseDC, HDC,
     HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -16,15 +18,17 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
-    SetForegroundWindow, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WS_EX_TOPMOST,
+    BringWindowToTop, EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+    SetWindowPos, GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SW_SHOWNORMAL, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 use crate::core::positioning::MonitorWorkArea;
 use crate::core::protocol::{format_rgb_hex, CursorPos, ForegroundApp, ScreenRect};
 use crate::core::terminal::{is_terminal_process_with_extra, normalize_exe_name};
+use crate::core::topmost::{should_track_topmost_window, TopmostWindowInfo, WindowCandidateMeta};
 
 const CLR_INVALID: u32 = 0xFFFF_FFFF;
 
@@ -126,18 +130,33 @@ pub fn sample_pixel_hex(x: i32, y: i32) -> Option<String> {
     }
 }
 
-pub fn toggle_window_topmost(hwnd_raw: isize) -> Result<bool, String> {
+pub fn is_window_topmost(hwnd_raw: isize) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        (ex_style as u32 & WS_EX_TOPMOST.0) != 0
+    }
+}
+
+pub fn set_window_topmost(hwnd_raw: isize, topmost: bool) -> Result<bool, String> {
+    if hwnd_raw == 0 {
+        return Err("无效的窗口句柄".to_string());
+    }
     let hwnd = HWND(hwnd_raw as *mut c_void);
     unsafe {
         if !IsWindow(Some(hwnd)).as_bool() {
             return Err("目标窗口已关闭或无效".to_string());
         }
-        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let currently_topmost = (ex_style as u32 & WS_EX_TOPMOST.0) != 0;
-        let insert_after = if currently_topmost {
-            HWND_NOTOPMOST
-        } else {
+        let insert_after = if topmost {
             HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
         };
         SetWindowPos(
             hwnd,
@@ -149,8 +168,150 @@ pub fn toggle_window_topmost(hwnd_raw: isize) -> Result<bool, String> {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         )
         .map_err(|e| format!("SetWindowPos 失败: {e}"))?;
-        Ok(!currently_topmost)
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let actual = (ex_style as u32 & WS_EX_TOPMOST.0) != 0;
+        Ok(actual)
     }
+}
+
+pub fn toggle_window_topmost(hwnd_raw: isize) -> Result<bool, String> {
+    if hwnd_raw == 0 {
+        return Err("无效的窗口句柄".to_string());
+    }
+    let currently_topmost = is_window_topmost(hwnd_raw);
+    set_window_topmost(hwnd_raw, !currently_topmost)
+}
+
+pub fn describe_window_info(hwnd_raw: isize, managed_by_us: bool) -> Option<TopmostWindowInfo> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return None;
+        }
+        let title = get_window_title(hwnd);
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let exe = query_process_exe_name(pid).unwrap_or_default();
+        let is_minimized = IsIconic(hwnd).as_bool();
+        Some(TopmostWindowInfo {
+            hwnd: hwnd_raw,
+            title,
+            exe,
+            pid,
+            managed_by_us,
+            is_minimized,
+        })
+    }
+}
+
+struct TopmostEnumCtx<'a> {
+    own_pid: u32,
+    managed: &'a HashSet<isize>,
+    out: Vec<TopmostWindowInfo>,
+}
+
+unsafe extern "system" fn enum_topmost_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut TopmostEnumCtx<'_>);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if (ex_style & WS_EX_TOPMOST.0) == 0 {
+        return BOOL(1);
+    }
+    let mut pid: u32 = 0;
+    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || pid == ctx.own_pid {
+        return BOOL(1);
+    }
+
+    let hwnd_raw = hwnd.0 as isize;
+    let managed_by_us = ctx.managed.contains(&hwnd_raw);
+    let is_minimized = IsIconic(hwnd).as_bool();
+
+    let mut cloaked: u32 = 0;
+    let is_cloaked = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut c_void,
+        std::mem::size_of::<u32>() as u32,
+    )
+    .is_ok()
+        && cloaked != 0;
+
+    let has_owner = GetWindow(hwnd, GW_OWNER)
+        .map(|owner| !owner.0.is_null())
+        .unwrap_or(false);
+    let class_name = get_window_class_name(hwnd_raw);
+    let title = get_window_title(hwnd);
+    let exe = query_process_exe_name(pid).unwrap_or_default();
+
+    let mut wr = RECT::default();
+    let rect = if GetWindowRect(hwnd, &mut wr).is_ok() {
+        ScreenRect {
+            x: wr.left,
+            y: wr.top,
+            width: (wr.right - wr.left).max(0),
+            height: (wr.bottom - wr.top).max(0),
+        }
+    } else {
+        ScreenRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        }
+    };
+
+    let meta = WindowCandidateMeta {
+        hwnd: hwnd_raw,
+        pid,
+        own_pid: ctx.own_pid,
+        title: title.clone(),
+        class_name,
+        exe: exe.clone(),
+        is_visible: true,
+        is_minimized,
+        is_cloaked,
+        is_topmost: true,
+        is_tool_window: (ex_style & WS_EX_TOOLWINDOW.0) != 0,
+        is_no_activate: (ex_style & WS_EX_NOACTIVATE.0) != 0,
+        has_owner,
+        rect,
+        managed_by_us,
+    };
+
+    if should_track_topmost_window(&meta) {
+        ctx.out.push(TopmostWindowInfo {
+            hwnd: hwnd_raw,
+            title,
+            exe,
+            pid,
+            managed_by_us,
+            is_minimized,
+        });
+    }
+
+    BOOL(1)
+}
+
+/// Enumerate all currently pinned (`WS_EX_TOPMOST`) user application windows on the desktop,
+/// strictly filtering out Windows shell, taskbar, desktop, IME, tooltips, cloaked UWP apps,
+/// and OmniAssistant's own windows. Discovers pre-existing pinned windows across restarts!
+pub fn enumerate_topmost_user_windows(managed_hwnds: &HashSet<isize>) -> Vec<TopmostWindowInfo> {
+    let mut ctx = TopmostEnumCtx {
+        own_pid: std::process::id(),
+        managed: managed_hwnds,
+        out: Vec::new(),
+    };
+    let ptr = &mut ctx as *mut TopmostEnumCtx<'_>;
+    unsafe {
+        let _ = EnumWindows(Some(enum_topmost_windows_proc), LPARAM(ptr as isize));
+    }
+    ctx.out
 }
 
 pub fn restore_foreground_window(hwnd_raw: isize) {
@@ -343,6 +504,54 @@ pub fn get_dpi_scale_pct_at(x: i32, y: i32) -> u32 {
             ((dpi_x * 100 + 48) / 96).clamp(100, 400)
         } else {
             100
+        }
+    }
+}
+
+/// Fast (< 0.05ms, zero-allocation) single-monitor query at physical point `(x, y)`.
+/// Safe to invoke inside `WH_MOUSE_LL` / `WM_INPUT` so the gesture state machine and radial window
+/// placement share the exact same `MonitorWorkArea` & `visual_center` truth source.
+pub fn monitor_work_area_at(x: i32, y: i32) -> MonitorWorkArea {
+    let fallback = MonitorWorkArea {
+        work_area: ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        },
+        scale_factor: 1.0,
+    };
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        if hmon.0.is_null() {
+            return fallback;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut info).as_bool() {
+            return fallback;
+        }
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        let scale_factor = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+            .is_ok()
+            && dpi_x > 0
+        {
+            (dpi_x as f64) / 96.0
+        } else {
+            1.0
+        };
+        let r = info.rcWork;
+        MonitorWorkArea {
+            work_area: ScreenRect {
+                x: r.left,
+                y: r.top,
+                width: (r.right - r.left).max(1),
+                height: (r.bottom - r.top).max(1),
+            },
+            scale_factor,
         }
     }
 }

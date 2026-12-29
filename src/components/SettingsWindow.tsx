@@ -5,6 +5,7 @@ import type {
   ActionsConfig,
   ContextMenuStatus,
   LocalSettings,
+  TopmostWindowInfo,
   UpdateCheckResult,
   UpdateProgressEvent,
 } from "../types/protocol";
@@ -56,6 +57,10 @@ const DEFAULT_PREVIEW_SETTINGS: LocalSettings = {
   ocrAutoCopy: false,
   ocrPopupWidth: 468,
   ocrPopupHeight: 340,
+  topmostHudEnabled: true,
+  topmostBorderEnabled: true,
+  topmostBadgeEnabled: true,
+  topmostBorderColor: "#2F81F7",
 };
 
 interface SettingsWindowProps {
@@ -74,7 +79,8 @@ const VALID_TABS: readonly SettingsTabId[] = [
 
 export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowProps) {
   const api = useMemo(() => injectedApi ?? createTauriBridgeApi(), [injectedApi]);
-  const [appVersion, setAppVersion] = useState("0.2.5");
+  const [appVersion, setAppVersion] = useState("0.2.6");
+  const [topmostWindows, setTopmostWindows] = useState<TopmostWindowInfo[]>([]);
   const [activeTabOverride, setActiveTabOverride] = useState<SettingsTabId | undefined>(initialTab);
   const [actionsConfig, setActionsConfig] = useState<ActionsConfig>(DEFAULT_PREVIEW_ACTIONS);
   const [settings, setSettings] = useState<LocalSettings>(DEFAULT_PREVIEW_SETTINGS);
@@ -127,6 +133,7 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
           setRawInputActive(Boolean(boot.rawInputActive));
           setAutostartEnabled(Boolean(boot.autostartEnabled));
           setLatestUpdate(boot.latestUpdate ?? null);
+          setTopmostWindows(boot.topmostWindows ?? []);
         } catch (err) {
           showToast(false, `加载设置失败: ${String(err)}`);
         }
@@ -152,6 +159,9 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
         api.onUpdateProgress((prog) => {
           if (active) setUpdateProgress(prog);
         }),
+        api.onTopmostUpdated((snap) => {
+          if (active) setTopmostWindows(snap.windows ?? []);
+        }),
       ]);
       unlisteners.push(...subs);
     };
@@ -175,6 +185,16 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
     }
   }, [api, contextMenuStatus.installed, showToast]);
 
+  const handleUnpinAllTopmost = useCallback(async () => {
+    try {
+      const count = await api.unpinAllTopmostWindows(true);
+      setTopmostWindows([]);
+      showToast(true, count > 0 ? `已一键取消全部 ${count} 个窗口置顶` : "当前无已置顶窗口");
+    } catch (err) {
+      showToast(false, `取消置顶失败: ${String(err)}`);
+    }
+  }, [api, showToast]);
+
   return (
     <div className="settings-standalone-root" data-testid="settings-standalone-window">
       <SetupUpdatePanel
@@ -190,6 +210,8 @@ export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowP
         autostartEnabled={autostartEnabled}
         latestUpdate={latestUpdate}
         updateProgress={updateProgress}
+        topmostWindows={topmostWindows}
+        onUnpinAllTopmost={() => void handleUnpinAllTopmost()}
         standalone
         initialTab={activeTabOverride ?? initialTab}
         toast={toast}

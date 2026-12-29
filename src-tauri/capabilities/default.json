@@ -10,7 +10,8 @@
     "eyedropper-overlay",
     "pin-*",
     "quick-popup-bar",
-    "tool-result-popup"
+    "tool-result-popup",
+    "topmost-hud"
   ],
   "webviews": [
     "quick-popup-web-bar"

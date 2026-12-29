@@ -117,14 +117,18 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
     Math.min(outerR + 2, openData.hoverTriggerPx || 128),
   );
 
-  const clampedDist = Math.min(outerR - 4, Math.hypot(move.dx, move.dy));
-  const pointerAngle = Math.atan2(move.dy, move.dx);
-  const px = cx + (clampedDist > 0 ? Math.cos(pointerAngle) * clampedDist : 0);
-  const py = cy + (clampedDist > 0 ? Math.sin(pointerAngle) * clampedDist : 0);
+  // WYSIWYG 1:1 pointer mapping relative to visual center (cx, cy).
+  // Clamping X and Y independently inside the SVG box keeps the pointer dot pixel-aligned with
+  // the OS mouse cursor even when the wheel is clamped to screen edges or corners!
+  const rawDist = Math.hypot(move.dx, move.dy);
+  const px = Math.max(5, Math.min(size - 5, cx + move.dx));
+  const py = Math.max(5, Math.min(size - 5, cy + move.dy));
 
-  // Unified v0.2.2 wheel: Right-button, Middle-button, and Side-button ALL share the exact same
-  // visual outer auto-trigger boundary and center copy — zero button-specific cognitive burden.
-  const activeSector = move.sector;
+  // Unified wheel: Right-button, Middle-button, and Side-button ALL share the exact same
+  // visual outer auto-trigger boundary, edge-clamp arming guard, and center copy.
+  const isArmed = move.armed !== false;
+  const isOuterUnlocked = move.outerUnlocked !== false;
+  const activeSector = isArmed ? move.sector : null;
   void mode;
 
   const centerText =
@@ -132,12 +136,24 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
       ? openData.slots[activeSector].dir
       : "取消";
 
-  const centerSubText = activeSector !== null ? "松手/出圈发" : "松手取消";
+  const centerSubText =
+    activeSector !== null
+      ? isOuterUnlocked
+        ? "松手/出圈发"
+        : "松手发"
+      : "松手取消";
+
+  const contextPillText =
+    openData.isClamped && !isArmed
+      ? `${openData.contextLabel} · 贴边防误触`
+      : openData.contextLabel;
 
   return (
     <div
       className="radial-overlay-root"
       data-testid="radial-menu-root"
+      data-clamped={openData.isClamped ? "true" : "false"}
+      data-armed={isArmed ? "true" : "false"}
       onContextMenu={(e) => e.preventDefault()}
       onWheel={(e) => {
         // Absorb any stray elevated-AHK wheel tick while wheel sits over cursor!
@@ -146,7 +162,7 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
       }}
     >
       <div className="radial-ctx-pill" data-testid="radial-context-label">
-        {openData.contextLabel}
+        {contextPillText}
       </div>
 
       <svg
@@ -187,9 +203,10 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
             return (
               <g
                 key={`${slot.actionId}-${i}`}
-                className={`radial-wedge ${isActive ? "is-active" : ""} ${slot.isOpenPanel ? "is-panel-slot" : ""}`}
+                className={`radial-wedge ${isActive ? "is-active" : ""} ${slot.isOpenPanel ? "is-panel-slot" : ""} ${slot.isActiveState ? "is-pinned-state" : ""}`}
                 data-testid={`radial-sector-${i}`}
                 data-active={isActive ? "true" : "false"}
+                data-pinned-state={slot.isActiveState ? "true" : "false"}
                 onClick={() => void api.commitRadialSector(i)}
               >
                 <path d={d} className="radial-wedge-path" />
@@ -208,8 +225,9 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
           cx={cx}
           cy={cy}
           r={outerTriggerR}
-          className="radial-hover-ring is-armed"
+          className={`radial-hover-ring ${isOuterUnlocked ? "is-armed" : "is-locked"}`}
           data-testid="radial-outer-ring"
+          data-outer-unlocked={isOuterUnlocked ? "true" : "false"}
         />
 
         <g
@@ -217,7 +235,12 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
           data-testid="radial-hub"
           onClick={() => void api.cancelRadialMenu()}
         >
-          <circle cx={cx} cy={cy} r={deadR} className="radial-hub-circle" />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={deadR}
+            className={`radial-hub-circle ${!isArmed ? "is-waiting" : ""}`}
+          />
           <text
             x={cx}
             y={centerSubText ? cy - 2 : cy + 4}
@@ -233,10 +256,20 @@ export function RadialMenu({ api: injectedApi, initialOpen, initialMove }: Radia
           )}
         </g>
 
-        {clampedDist >= 6 && (
-          <g className="radial-pointer-vec" pointerEvents="none">
+        {rawDist >= 6 && (
+          <g
+            className={`radial-pointer-vec ${!isArmed ? "is-unarmed" : ""}`}
+            data-testid="radial-pointer-vec"
+            pointerEvents="none"
+          >
             <line x1={cx} y1={cy} x2={px} y2={py} className="radial-vec-line" />
-            <circle cx={px} cy={py} r={4} className="radial-vec-dot" />
+            <circle
+              cx={px}
+              cy={py}
+              r={4.5}
+              className="radial-vec-dot"
+              data-testid="radial-pointer-dot"
+            />
           </g>
         )}
       </svg>

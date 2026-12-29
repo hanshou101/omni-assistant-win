@@ -9,6 +9,7 @@ import { RadialMenu } from "./components/RadialMenu";
 import { SettingsWindow } from "./components/SettingsWindow";
 import { SnipOverlay } from "./components/SnipOverlay";
 import { ToolResultPopup } from "./components/ToolResultPopup";
+import { TopmostHud } from "./components/TopmostHud";
 
 import type { SettingsTabId } from "./components/SetupUpdatePanel";
 
@@ -51,6 +52,9 @@ function resolveRootView(): React.ReactElement {
   }
   if (view === "tool-result") {
     return <ToolResultPopup />;
+  }
+  if (view === "topmost-hud") {
+    return <TopmostHud />;
   }
   if (view === "snip-overlay") {
     return <SnipOverlay />;

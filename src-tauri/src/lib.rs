@@ -2,6 +2,7 @@ pub mod core;
 pub mod platform;
 pub mod popup;
 pub mod services;
+pub mod topmost;
 
 use std::collections::HashMap;
 use std::fs;
@@ -31,8 +32,8 @@ use crate::core::file_processor::{
     ImageProcessOp, ImageProcessResult, MultimodalFileInspect,
 };
 use crate::core::gesture::{
-    GestureConfig, LongRightClickMode, MiddleButtonMode, RadialHookEvent, SideButtonMode,
-    SideButtonTrigger,
+    GestureConfig, LongRightClickMode, MiddleButtonMode, RadialHookEvent, RadialMoveUpdate,
+    SideButtonMode, SideButtonTrigger,
 };
 use crate::core::ocr::OcrResultPayload;
 use crate::core::paths::{actions_yaml_path, resolve_home_dir, settings_json_path};
@@ -42,8 +43,8 @@ use crate::core::protocol::{
 };
 use crate::core::qr::{decode_qr_from_rgba, QrScanResult};
 use crate::core::radial::{
-    compute_radial_window_placement, resolve_radial_slots, RadialInteractionMode, RadialSlotItem,
-    ASK_AI_COMPOSE_ACTION_ID, OPEN_FULL_PANEL_ACTION_ID, RADIAL_WINDOW_LOGICAL_SIZE,
+    apply_radial_runtime_states, resolve_radial_slots, RadialInteractionMode, RadialSlotItem,
+    ASK_AI_COMPOSE_ACTION_ID, OPEN_FULL_PANEL_ACTION_ID,
 };
 use crate::core::registry_spec::ContextMenuStatus;
 use crate::core::settings::{
@@ -54,6 +55,9 @@ use crate::core::settings::{
     ObsidianPluginSourceConfig, SafeLocalSettingsView, StandaloneVlmConfig,
 };
 use crate::core::snip::SnipMode;
+use crate::core::topmost::{
+    normalize_topmost_border_color, TopmostHudPayload, TopmostStateSnapshot, TopmostWindowInfo,
+};
 use crate::core::vlm::{
     builtin_vlm_presets, resolve_vlm_config, status_from_resolved, VlmChatTurn, VlmConfigStatus,
     VlmMediaAttachment, VlmStreamEvent,
@@ -89,6 +93,7 @@ pub const QUICK_POPUP_WEB_LABEL: &str = "quick-popup-web";
 pub const QUICK_POPUP_WEB_BAR_LABEL: &str = "quick-popup-web-bar";
 pub const QUICK_POPUP_WEB_CONTENT_LABEL: &str = "quick-popup-web-content";
 pub const TOOL_RESULT_POPUP_LABEL: &str = "tool-result-popup";
+pub const TOPMOST_HUD_LABEL: &str = "topmost-hud";
 
 const PANEL_LOGICAL_WIDTH: i32 = 620;
 const PANEL_LOGICAL_HEIGHT: i32 = 540;
@@ -142,6 +147,7 @@ pub struct RadialOpenPayload {
     pub hover_trigger_px: i32,
     pub window_size: i32,
     pub theme: String,
+    pub is_clamped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_move: Option<RadialMovePayload>,
 }
@@ -152,6 +158,8 @@ pub struct RadialMovePayload {
     pub dx: i32,
     pub dy: i32,
     pub sector: Option<usize>,
+    pub armed: bool,
+    pub outer_unlocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -172,6 +180,7 @@ pub struct RadialActiveSession {
 }
 
 pub struct TrayToggleItems {
+    pub topmost_submenu: Submenu<Wry>,
     pub long_right_click: CheckMenuItem<Wry>,
     pub middle_click: CheckMenuItem<Wry>,
     pub radial_enabled: CheckMenuItem<Wry>,
@@ -215,6 +224,9 @@ pub struct AppState {
     pub tool_result: Mutex<popup::ToolResultRuntime>,
     pub quick_popup_window_lock: Mutex<()>,
     pub tool_popup_window_lock: Mutex<()>,
+    pub topmost_rt: Mutex<topmost::TopmostRuntime>,
+    pub topmost_overlay: Mutex<Option<platform::TopmostOverlayHandle>>,
+    pub topmost_hud_window_lock: Mutex<()>,
 }
 
 impl AppState {
@@ -247,6 +259,8 @@ pub struct BootstrapState {
     pub autostart_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_update: Option<UpdateCheckResult>,
+    pub topmost_windows: Vec<TopmostWindowInfo>,
+    pub foreground_is_topmost: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -299,6 +313,14 @@ struct UpdateSafeSettingsRequest {
     ocr_popup_width: Option<u32>,
     #[serde(default)]
     ocr_popup_height: Option<u32>,
+    #[serde(default)]
+    topmost_hud_enabled: Option<bool>,
+    #[serde(default)]
+    topmost_border_enabled: Option<bool>,
+    #[serde(default)]
+    topmost_badge_enabled: Option<bool>,
+    #[serde(default)]
+    topmost_border_color: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -654,6 +676,7 @@ fn show_super_panel_with_context_mode(
 
     let defer_focus_until_rup = context.trigger == TriggerSource::LongRightClick
         && platform::is_right_button_physically_down();
+    let topmost_snap = topmost::current_topmost_snapshot(&state);
     let app_for_main = app.clone();
     let state_for_main = Arc::clone(&state);
     let _ = app.run_on_main_thread(move || {
@@ -671,6 +694,7 @@ fn show_super_panel_with_context_mode(
             let _ = window.set_position(PhysicalPosition::new(panel_rect.x, panel_rect.y));
             let _ = window.emit(EVENT_PANEL_PINNED, false);
             let _ = window.emit(EVENT_PANEL_LAYOUT, &layout_payload);
+            let _ = window.emit(topmost::EVENT_TOPMOST_UPDATED, &topmost_snap);
             let _ = window.emit(EVENT_CONTEXT_UPDATED, &context);
             // `super-panel` uses `focus: false` (`SW_SHOWNOACTIVATE`) so showing while RButton is
             // still physically held NEVER switches the foreground window (preventing AHK scripts
@@ -738,6 +762,44 @@ fn hide_radial_menu_window(app: &AppHandle) {
     });
 }
 
+/// Shared interception for `toggle_topmost` system actions across radial wheel, Super Panel,
+/// and CLI so every toggle routes through `topmost::set_window_topmost_and_notify` (updating
+/// overlays, floating undo HUD, dynamic tray submenu, and frontend state atomically).
+fn try_execute_topmost_action(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    cfg: &ActionsConfig,
+    action_id: &str,
+    fg_hwnd: Option<isize>,
+) -> Option<ActionExecutionResult> {
+    let act = cfg.actions.iter().find(|a| a.id == action_id)?;
+    if act.kind != crate::core::actions::ActionKind::WinSystem
+        || act.system_action.as_deref() != Some("toggle_topmost")
+    {
+        return None;
+    }
+    let result = match fg_hwnd {
+        Some(hwnd) => match topmost::set_window_topmost_and_notify(app, state, hwnd, None, true) {
+            Ok((_is_top, message)) => ActionExecutionResult::Message {
+                ok: true,
+                message,
+                copied_text: None,
+            },
+            Err(e) => ActionExecutionResult::Message {
+                ok: false,
+                message: format!("切换窗口置顶失败: {e}"),
+                copied_text: None,
+            },
+        },
+        None => ActionExecutionResult::Message {
+            ok: false,
+            message: "未捕获到触发前前景窗口句柄".into(),
+            copied_text: None,
+        },
+    };
+    Some(result)
+}
+
 fn execute_radial_sector_session(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -799,22 +861,28 @@ fn execute_radial_sector_session(
             .map(|s| s.clone())
             .unwrap_or_default();
 
-        let res = execute_action(
-            &cfg,
-            &context,
-            &ExecuteActionRequest {
-                action_id,
-                override_text: None,
-                force_truncate_url: false,
-                copy_and_open_base_url: false,
-                skip_ask_compose: false,
-                open_container_override: None,
-            },
-            &state_arc.bridge_client,
-            &local_settings,
-            fg_hwnd,
-        )
-        .await;
+        let res = if let Some(topmost_res) =
+            try_execute_topmost_action(&app_clone, &state_arc, &cfg, &action_id, fg_hwnd)
+        {
+            topmost_res
+        } else {
+            execute_action(
+                &cfg,
+                &context,
+                &ExecuteActionRequest {
+                    action_id,
+                    override_text: None,
+                    force_truncate_url: false,
+                    copy_and_open_base_url: false,
+                    skip_ask_compose: false,
+                    open_container_override: None,
+                },
+                &state_arc.bridge_client,
+                &local_settings,
+                fg_hwnd,
+            )
+            .await
+        };
 
         match res {
             ActionExecutionResult::OpenedUrls { message, .. } => {
@@ -895,6 +963,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
         RadialHookEvent::Started {
             source,
             anchor,
+            placement,
             mode,
             initial_move,
         } => {
@@ -913,7 +982,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                 return;
             }
 
-            let (slots, deadzone_logical, hover_logical) = state
+            let (mut slots, deadzone_logical, hover_logical) = state
                 .actions
                 .read()
                 .map(|cfg| {
@@ -927,17 +996,37 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                     let def = crate::core::actions::default_actions_config();
                     (resolve_radial_slots(&def, captured.payload.kind), 26, 128)
                 });
+            let fg_is_topmost = captured
+                .foreground_hwnd
+                .map(platform::is_window_topmost)
+                .unwrap_or(false);
+            apply_radial_runtime_states(&mut slots, fg_is_topmost);
             let theme = state
                 .settings
                 .read()
                 .map(|s| s.theme.clone())
                 .unwrap_or_else(|_| "system".into());
 
-            let monitors = platform::enumerate_monitor_work_areas();
-            let placement =
-                compute_radial_window_placement(anchor, RADIAL_WINDOW_LOGICAL_SIZE, &monitors);
+            // Use the exact `placement` computed synchronously on the hook thread so backend
+            // sector hit-testing and frontend SVG rendering share ONE coordinate source of truth!
             let scale = (placement.scale_factor_pct as f64 / 100.0).max(0.5);
             let context_label = format_radial_context_label(&captured.payload);
+
+            // Synchronize with live hook state AFTER context capture so we never flash a wheel
+            // after an early release, and never overwrite fresh pointer movement with a stale
+            // frame-0 `initial_move` snapshot!
+            let live_move_now = match state
+                .mouse_hook
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|h| h.radial_live_state()))
+            {
+                Some(platform::RadialLiveState::Inactive) => return,
+                Some(platform::RadialLiveState::Active { latest_move, .. }) => {
+                    latest_move.or(initial_move)
+                }
+                _ => initial_move,
+            };
 
             let open_payload = RadialOpenPayload {
                 mode,
@@ -947,10 +1036,13 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                 hover_trigger_px: hover_logical.clamp(32, 220),
                 window_size: placement.logical_size,
                 theme,
-                initial_move: initial_move.map(|(dx_phys, dy_phys, sector)| RadialMovePayload {
-                    dx: ((dx_phys as f64) / scale).round() as i32,
-                    dy: ((dy_phys as f64) / scale).round() as i32,
-                    sector,
+                is_clamped: placement.is_clamped,
+                initial_move: live_move_now.map(|upd| RadialMovePayload {
+                    dx: ((upd.dx as f64) / scale).round() as i32,
+                    dy: ((upd.dy as f64) / scale).round() as i32,
+                    sector: upd.sector,
+                    armed: upd.armed,
+                    outer_unlocked: upd.outer_unlocked,
                 }),
             };
 
@@ -967,7 +1059,30 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
             }
 
             let app_for_main = app.clone();
+            let state_for_main = Arc::clone(state);
             let _ = app.run_on_main_thread(move || {
+                let mut payload = open_payload;
+                match state_for_main
+                    .mouse_hook
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|h| h.radial_live_state()))
+                {
+                    Some(platform::RadialLiveState::Inactive) => return,
+                    Some(platform::RadialLiveState::Active {
+                        latest_move: Some(upd),
+                        ..
+                    }) => {
+                        payload.initial_move = Some(RadialMovePayload {
+                            dx: ((upd.dx as f64) / scale).round() as i32,
+                            dy: ((upd.dy as f64) / scale).round() as i32,
+                            sector: upd.sector,
+                            armed: upd.armed,
+                            outer_unlocked: upd.outer_unlocked,
+                        });
+                    }
+                    _ => {}
+                }
                 if let Some(win) = app_for_main.get_webview_window(RADIAL_MENU_LABEL) {
                     let _ = win.set_focusable(false);
                     let _ = win.set_size(PhysicalSize::new(
@@ -975,7 +1090,7 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
                         placement.size as u32,
                     ));
                     let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
-                    let _ = win.emit(EVENT_RADIAL_OPEN, &open_payload);
+                    let _ = win.emit(EVENT_RADIAL_OPEN, &payload);
                     // Shown with `focus: false` (`SW_SHOWNOACTIVATE`) + `WS_EX_NOACTIVATE`:
                     // NEVER steals foreground focus from Chrome while RButton is held, so AHK
                     // scripts using default `CoordMode, Mouse, Window` see zero coordinate jump
@@ -1049,28 +1164,37 @@ fn handle_radial_hook_event(app: &AppHandle, state: &Arc<AppState>, event: Radia
             }
             hide_radial_menu_window(app);
         }
-        RadialHookEvent::Moved { .. } => {}
+        RadialHookEvent::Moved(_) => {}
     }
 }
 
-fn emit_radial_move_update(
-    app: &AppHandle,
-    state: &Arc<AppState>,
-    dx_phys: i32,
-    dy_phys: i32,
-    sector: Option<usize>,
-) {
+fn emit_radial_move_update(app: &AppHandle, state: &Arc<AppState>, upd: RadialMoveUpdate) {
     let scale = state
         .radial_session
         .lock()
         .ok()
         .and_then(|g| g.as_ref().map(|s| s.scale_factor))
+        .or_else(|| {
+            state
+                .mouse_hook
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|h| h.radial_live_state()))
+                .and_then(|st| match st {
+                    platform::RadialLiveState::Active {
+                        scale_factor_pct, ..
+                    } => Some(scale_factor_pct as f64 / 100.0),
+                    _ => None,
+                })
+        })
         .unwrap_or(1.0)
         .max(0.5);
     let payload = RadialMovePayload {
-        dx: ((dx_phys as f64) / scale).round() as i32,
-        dy: ((dy_phys as f64) / scale).round() as i32,
-        sector,
+        dx: ((upd.dx as f64) / scale).round() as i32,
+        dy: ((upd.dy as f64) / scale).round() as i32,
+        sector: upd.sector,
+        armed: upd.armed,
+        outer_unlocked: upd.outer_unlocked,
     };
     let _ = app.emit_to(RADIAL_MENU_LABEL, EVENT_RADIAL_MOVE, &payload);
 }
@@ -1359,22 +1483,28 @@ fn handle_cli_invocation(app: &AppHandle, cmd: CliCommand) {
                 .read()
                 .map(|s| s.clone())
                 .unwrap_or_default();
-            let res = execute_action(
-                &cfg,
-                &payload,
-                &ExecuteActionRequest {
-                    action_id,
-                    override_text: None,
-                    force_truncate_url: false,
-                    copy_and_open_base_url: false,
-                    skip_ask_compose: false,
-                    open_container_override: None,
-                },
-                &state_arc.bridge_client,
-                &local_settings,
-                None,
-            )
-            .await;
+            let res = if let Some(topmost_res) =
+                try_execute_topmost_action(&app_clone, &state_arc, &cfg, &action_id, None)
+            {
+                topmost_res
+            } else {
+                execute_action(
+                    &cfg,
+                    &payload,
+                    &ExecuteActionRequest {
+                        action_id,
+                        override_text: None,
+                        force_truncate_url: false,
+                        copy_and_open_base_url: false,
+                        skip_ask_compose: false,
+                        open_container_override: None,
+                    },
+                    &state_arc.bridge_client,
+                    &local_settings,
+                    None,
+                )
+                .await
+            };
 
             match res {
                 ActionExecutionResult::Message { ok, message, .. } => {
@@ -1470,6 +1600,7 @@ async fn get_bootstrap_state(
         .and_then(|g| g.as_ref().map(|h| h.is_raw_input_active()))
         .unwrap_or(false);
     let latest_update = state.latest_update.read().ok().and_then(|g| g.clone());
+    let topmost_snap = topmost::current_topmost_snapshot(&state);
 
     Ok(BootstrapState {
         app_version: CURRENT_VERSION.to_string(),
@@ -1487,6 +1618,8 @@ async fn get_bootstrap_state(
         panel_pinned: state.panel_pinned.load(Ordering::Relaxed),
         autostart_enabled: platform::check_autostart_enabled(),
         latest_update,
+        topmost_windows: topmost_snap.windows,
+        foreground_is_topmost: topmost_snap.foreground_is_topmost,
     })
 }
 
@@ -1513,15 +1646,21 @@ async fn execute_panel_action(
         .clone();
     let fg_hwnd = state.foreground_hwnd.lock().ok().and_then(|g| *g);
 
-    let res = execute_action(
-        &cfg,
-        &context,
-        &request,
-        &state.bridge_client,
-        &local_settings,
-        fg_hwnd,
-    )
-    .await;
+    let res = if let Some(topmost_res) =
+        try_execute_topmost_action(&app, &state, &cfg, &request.action_id, fg_hwnd)
+    {
+        topmost_res
+    } else {
+        execute_action(
+            &cfg,
+            &context,
+            &request,
+            &state.bridge_client,
+            &local_settings,
+            fg_hwnd,
+        )
+        .await
+    };
 
     if let ActionExecutionResult::OpenQuickPopup {
         ref action_id,
@@ -2069,8 +2208,21 @@ fn update_local_settings(
         current.ocr_popup_width = w;
         current.ocr_popup_height = h;
     }
+    if let Some(v) = settings.topmost_hud_enabled {
+        current.topmost_hud_enabled = v;
+    }
+    if let Some(v) = settings.topmost_border_enabled {
+        current.topmost_border_enabled = v;
+    }
+    if let Some(v) = settings.topmost_badge_enabled {
+        current.topmost_badge_enabled = v;
+    }
+    if let Some(ref c) = settings.topmost_border_color {
+        current.topmost_border_color = normalize_topmost_border_color(c);
+    }
 
     save_settings(&state.settings_path, &current)?;
+    topmost::sync_overlay_visual_config(&state, &current);
     state
         .memory_keeper
         .set_idle_delay_secs(current.webview_low_memory_delay_secs);
@@ -2165,12 +2317,60 @@ async fn apply_update_cmd(
 
     if res.restarting {
         let app_exit = app.clone();
+        let state_exit = Arc::clone(&state);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(350)).await;
+            topmost::shutdown_topmost_overlays(&app_exit, &state_exit);
             app_exit.exit(0);
         });
     }
     Ok(res)
+}
+
+#[tauri::command]
+fn get_topmost_windows(state: tauri::State<'_, Arc<AppState>>) -> TopmostStateSnapshot {
+    topmost::current_topmost_snapshot(&state)
+}
+
+#[tauri::command]
+fn set_window_topmost_cmd(
+    app: AppHandle,
+    hwnd: isize,
+    topmost: bool,
+    show_hud: Option<bool>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<TopmostStateSnapshot, String> {
+    let _ = topmost::set_window_topmost_and_notify(
+        &app,
+        &state,
+        hwnd,
+        Some(topmost),
+        show_hud.unwrap_or(true),
+    )?;
+    Ok(topmost::current_topmost_snapshot(&state))
+}
+
+#[tauri::command]
+fn unpin_all_topmost_windows_cmd(
+    app: AppHandle,
+    show_hud: Option<bool>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> usize {
+    topmost::unpin_all_topmost_and_notify(&app, &state, show_hud.unwrap_or(true))
+}
+
+#[tauri::command]
+fn get_topmost_hud_state(state: tauri::State<'_, Arc<AppState>>) -> Option<TopmostHudPayload> {
+    state
+        .topmost_rt
+        .lock()
+        .ok()
+        .and_then(|rt| rt.hud_payload.clone())
+}
+
+#[tauri::command]
+fn hide_topmost_hud_cmd(app: AppHandle) {
+    topmost::hide_topmost_hud(&app);
 }
 
 #[tauri::command]
@@ -3471,6 +3671,22 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let snip_item = MenuItem::with_id(app, "start_snip", "智能截图 / 贴图", true, None::<&str>)?;
     let color_item = MenuItem::with_id(app, "start_eyedropper", "屏幕取色", true, None::<&str>)?;
 
+    // 1.5) Dynamic submenu: Currently Pinned TopMost Windows (refreshed live as windows pin/unpin/close)
+    let topmost_empty = MenuItem::with_id(
+        app,
+        "topmost_empty_hint",
+        "当前无已置顶窗口",
+        false,
+        None::<&str>,
+    )?;
+    let topmost_submenu = Submenu::with_id_and_items(
+        app,
+        "submenu_topmost_windows",
+        "📌 已置顶窗口 (0)",
+        true,
+        &[&topmost_empty],
+    )?;
+
     // 2) Submenu: Quick Toggles (clean short labels, zero noisy developer notes)
     let toggle_radial = CheckMenuItem::with_id(
         app,
@@ -3646,6 +3862,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             &snip_item,
             &color_item,
             &sep1,
+            &topmost_submenu,
             &quick_toggles_submenu,
             &maintenance_submenu,
             &open_settings_item,
@@ -3657,6 +3874,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
     if let Ok(mut guard) = state.tray_toggles.lock() {
         *guard = Some(TrayToggleItems {
+            topmost_submenu,
             long_right_click: toggle_long_right,
             middle_click: toggle_middle,
             radial_enabled: toggle_radial,
@@ -3951,6 +4169,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                             );
                             if res.restarting {
                                 tokio::time::sleep(Duration::from_millis(350)).await;
+                                topmost::shutdown_topmost_overlays(&app_clone, &state);
                                 app_clone.exit(0);
                             }
                         }
@@ -3968,6 +4187,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
             "relaunch_admin" => {
                 let app_clone = app.clone();
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
                 match std::env::current_exe()
                     .map_err(|e| e.to_string())
                     .and_then(|exe| platform::relaunch_as_administrator(&exe.to_string_lossy()))
@@ -3975,6 +4195,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     Ok(()) => {
                         tauri::async_runtime::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(250)).await;
+                            topmost::shutdown_topmost_overlays(&app_clone, &state);
                             app_clone.exit(0);
                         });
                     }
@@ -4080,10 +4301,59 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = app_clone.emit(EVENT_BRIDGE_UPDATED, &summary);
                 });
             }
+            "topmost_unpin_all" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let count = topmost::unpin_all_topmost_and_notify(app, &state, true);
+                let _ = app.emit(
+                    EVENT_ACTION_TOAST,
+                    ToastPayload {
+                        ok: true,
+                        message: if count > 0 {
+                            format!("已一键取消全部 {count} 个窗口置顶")
+                        } else {
+                            "当前没有已置顶的窗口".into()
+                        },
+                    },
+                );
+            }
             "quit" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                topmost::shutdown_topmost_overlays(app, &state);
                 app.exit(0);
             }
-            _ => {}
+            other => {
+                if let Some(raw_hwnd) = other.strip_prefix("topmost_unpin:") {
+                    if let Ok(hwnd) = raw_hwnd.parse::<isize>() {
+                        let state = Arc::clone(&app.state::<Arc<AppState>>());
+                        match topmost::set_window_topmost_and_notify(
+                            app,
+                            &state,
+                            hwnd,
+                            Some(false),
+                            true,
+                        ) {
+                            Ok((_, msg)) => {
+                                let _ = app.emit(
+                                    EVENT_ACTION_TOAST,
+                                    ToastPayload {
+                                        ok: true,
+                                        message: msg,
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                let _ = app.emit(
+                                    EVENT_ACTION_TOAST,
+                                    ToastPayload {
+                                        ok: false,
+                                        message: err,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -4219,6 +4489,9 @@ pub fn run() {
         tool_result: Mutex::new(popup::ToolResultRuntime::default()),
         quick_popup_window_lock: Mutex::new(()),
         tool_popup_window_lock: Mutex::new(()),
+        topmost_rt: Mutex::new(topmost::TopmostRuntime::default()),
+        topmost_overlay: Mutex::new(None),
+        topmost_hud_window_lock: Mutex::new(()),
     });
 
     let app_state_for_setup = Arc::clone(&state);
@@ -4350,6 +4623,11 @@ pub fn run() {
                         }
                     }
                     hide_radial_menu_window(window.app_handle());
+                }
+            } else if label == TOPMOST_HUD_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    topmost::hide_topmost_hud(window.app_handle());
                 }
             } else if matches!(label, SNIP_OVERLAY_LABEL | EYEDROPPER_OVERLAY_LABEL) {
                 if let WindowEvent::Destroyed = event {
@@ -4554,8 +4832,8 @@ pub fn run() {
                 move |radial_ev| {
                     handle_radial_hook_event(&app_for_radial, &state_for_radial, radial_ev);
                 },
-                move |dx, dy, sector| {
-                    emit_radial_move_update(&app_for_rmove, &state_for_rmove, dx, dy, sector);
+                move |upd| {
+                    emit_radial_move_update(&app_for_rmove, &state_for_rmove, upd);
                 },
                 move || {
                     state_for_coexist.mark_coexist_right_up();
@@ -4568,6 +4846,45 @@ pub fn run() {
                 }
                 Err(err) => {
                     tracing::error!("failed to start mouse hook: {err}");
+                }
+            }
+
+            // Start Win32 TopMost visual indicator overlay & lifecycle watcher thread
+            let initial_topmost_visual = app_state_for_setup
+                .settings
+                .read()
+                .map(|s| topmost::visual_config_from_settings(&s))
+                .unwrap_or_default();
+            let app_for_badge_unpin = app.handle().clone();
+            let state_for_badge_unpin = Arc::clone(&app_state_for_setup);
+            let app_for_topmost_inv = app.handle().clone();
+            let state_for_topmost_inv = Arc::clone(&app_state_for_setup);
+            match platform::start_topmost_overlay(
+                initial_topmost_visual,
+                move |target_hwnd| {
+                    let _ = topmost::set_window_topmost_and_notify(
+                        &app_for_badge_unpin,
+                        &state_for_badge_unpin,
+                        target_hwnd,
+                        Some(false),
+                        true,
+                    );
+                },
+                move |windows| {
+                    topmost::sync_tray_and_emit_topmost(
+                        &app_for_topmost_inv,
+                        &state_for_topmost_inv,
+                        windows,
+                    );
+                },
+            ) {
+                Ok(handle) => {
+                    if let Ok(mut slot) = app_state_for_setup.topmost_overlay.lock() {
+                        *slot = Some(handle);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!("failed to start topmost visual overlay thread: {err}");
                 }
             }
 
@@ -4646,12 +4963,14 @@ pub fn run() {
             let quit_signal_path = app_state_for_setup.home_dir.join("quit.signal");
             let _ = fs::remove_file(&quit_signal_path);
             let app_for_quit = app.handle().clone();
+            let state_for_quit = Arc::clone(&app_state_for_setup);
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     if quit_signal_path.exists() {
                         let _ = fs::remove_file(&quit_signal_path);
                         tracing::info!("received graceful quit.signal; exiting cleanly");
+                        topmost::shutdown_topmost_overlays(&app_for_quit, &state_for_quit);
                         app_for_quit.exit(0);
                         return;
                     }
@@ -4697,6 +5016,10 @@ pub fn run() {
                                     {
                                         if res.restarting {
                                             tokio::time::sleep(Duration::from_millis(350)).await;
+                                            topmost::shutdown_topmost_overlays(
+                                                &app_for_upd,
+                                                &state_for_upd,
+                                            );
                                             app_for_upd.exit(0);
                                             return;
                                         }
@@ -4798,6 +5121,11 @@ pub fn run() {
             set_tool_result_pinned,
             close_tool_result_popup,
             tool_result_handoff_action,
+            get_topmost_windows,
+            set_window_topmost_cmd,
+            unpin_all_topmost_windows_cmd,
+            get_topmost_hud_state,
+            hide_topmost_hud_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OmniAssistant Tauri application");
@@ -4830,6 +5158,7 @@ mod lib_tests {
             "pin-*",
             QUICK_POPUP_BAR_LABEL,
             TOOL_RESULT_POPUP_LABEL,
+            TOPMOST_HUD_LABEL,
         ] {
             assert!(
                 windows.contains(&required),

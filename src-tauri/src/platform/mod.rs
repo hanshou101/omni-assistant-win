@@ -1,11 +1,12 @@
 use std::path::Path;
 
-use crate::core::gesture::{GestureConfig, RadialHookEvent, TriggerActivation};
+use crate::core::gesture::{GestureConfig, RadialHookEvent, RadialMoveUpdate, TriggerActivation};
 use crate::core::ocr::OcrResultPayload;
 use crate::core::positioning::MonitorWorkArea;
 use crate::core::protocol::{ContextPayload, CursorPos, ScreenRect, TriggerSource};
 use crate::core::registry_spec::ContextMenuStatus;
 use crate::core::snip::SnapCandidateRect;
+use crate::core::topmost::{TopmostVisualConfig, TopmostWindowInfo};
 
 #[cfg(windows)]
 pub mod windows;
@@ -28,6 +29,16 @@ pub struct CapturedContext {
     pub suppressed_by_uac: bool,
     /// True when the foreground window was OmniAssistant itself.
     pub is_own_window: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadialLiveState {
+    Active {
+        scale_factor_pct: u32,
+        latest_move: Option<RadialMoveUpdate>,
+    },
+    Inactive,
+    Unsupported,
 }
 
 pub struct MouseHookHandle {
@@ -62,6 +73,17 @@ impl MouseHookHandle {
     pub fn cancel_radial(&self) {
         #[cfg(windows)]
         self.inner.cancel_radial();
+    }
+
+    pub fn radial_live_state(&self) -> RadialLiveState {
+        #[cfg(windows)]
+        {
+            self.inner.radial_live_state()
+        }
+        #[cfg(not(windows))]
+        {
+            RadialLiveState::Unsupported
+        }
     }
 
     pub fn is_raw_input_active(&self) -> bool {
@@ -107,7 +129,7 @@ pub fn start_mouse_hook<F, R, M, G>(
 where
     F: Fn(TriggerActivation) + Send + 'static,
     R: Fn(RadialHookEvent) + Send + 'static,
-    M: Fn(i32, i32, Option<usize>) + Send + 'static,
+    M: Fn(RadialMoveUpdate) + Send + 'static,
     G: Fn() + Send + Sync + 'static,
 {
     #[cfg(windows)]
@@ -353,6 +375,30 @@ pub fn set_autostart_enabled(exe_path: &str, enabled: bool) -> Result<bool, Stri
     }
 }
 
+pub fn is_window_topmost(hwnd_raw: isize) -> bool {
+    #[cfg(windows)]
+    {
+        windows::foreground::is_window_topmost(hwnd_raw)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+        false
+    }
+}
+
+pub fn set_window_topmost(hwnd_raw: isize, topmost: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        windows::foreground::set_window_topmost(hwnd_raw, topmost)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, topmost);
+        Err("窗口置顶仅在 Windows 平台可用".to_string())
+    }
+}
+
 pub fn toggle_window_topmost(hwnd_raw: isize) -> Result<bool, String> {
     #[cfg(windows)]
     {
@@ -362,6 +408,90 @@ pub fn toggle_window_topmost(hwnd_raw: isize) -> Result<bool, String> {
     {
         let _ = hwnd_raw;
         Err("窗口置顶仅在 Windows 平台可用".to_string())
+    }
+}
+
+pub fn describe_window_info(hwnd_raw: isize, managed_by_us: bool) -> Option<TopmostWindowInfo> {
+    #[cfg(windows)]
+    {
+        windows::foreground::describe_window_info(hwnd_raw, managed_by_us)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, managed_by_us);
+        None
+    }
+}
+
+pub fn enumerate_topmost_user_windows(
+    managed_hwnds: &std::collections::HashSet<isize>,
+) -> Vec<TopmostWindowInfo> {
+    #[cfg(windows)]
+    {
+        windows::foreground::enumerate_topmost_user_windows(managed_hwnds)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = managed_hwnds;
+        Vec::new()
+    }
+}
+
+pub struct TopmostOverlayHandle {
+    #[cfg(windows)]
+    inner: windows::topmost_overlay::WinTopmostOverlay,
+    #[cfg(not(windows))]
+    _marker: (),
+}
+
+impl TopmostOverlayHandle {
+    pub fn update_config(&self, config: TopmostVisualConfig) {
+        #[cfg(windows)]
+        self.inner.update_config(config);
+        #[cfg(not(windows))]
+        let _ = config;
+    }
+
+    pub fn mark_managed(&self, hwnd: isize, managed: bool) {
+        #[cfg(windows)]
+        self.inner.mark_managed(hwnd, managed);
+        #[cfg(not(windows))]
+        let _ = (hwnd, managed);
+    }
+
+    pub fn request_sync(&self) {
+        #[cfg(windows)]
+        self.inner.request_sync();
+    }
+
+    pub fn shutdown(&self) {
+        #[cfg(windows)]
+        self.inner.shutdown();
+    }
+}
+
+pub fn start_topmost_overlay<U, I>(
+    initial_config: TopmostVisualConfig,
+    on_unpin_clicked: U,
+    on_inventory_changed: I,
+) -> Result<TopmostOverlayHandle, String>
+where
+    U: Fn(isize) + Send + Sync + 'static,
+    I: Fn(Vec<TopmostWindowInfo>) + Send + Sync + 'static,
+{
+    #[cfg(windows)]
+    {
+        let inner = windows::topmost_overlay::WinTopmostOverlay::start(
+            initial_config,
+            on_unpin_clicked,
+            on_inventory_changed,
+        )?;
+        Ok(TopmostOverlayHandle { inner })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (initial_config, on_unpin_clicked, on_inventory_changed);
+        Ok(TopmostOverlayHandle { _marker: () })
     }
 }
 
