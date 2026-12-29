@@ -303,6 +303,7 @@ export interface LocalSettings {
   topmostBorderEnabled?: boolean;
   topmostBadgeEnabled?: boolean;
   topmostBorderColor?: string;
+  pluginMarketSources?: string[];
 }
 
 export interface TopmostWindowInfo {
@@ -795,3 +796,183 @@ export type ActionExecutionResult =
       mode?: string;
       message: string;
     };
+
+// ---------- v0.2.8 Optional Plugin Marketplace & Remote Handoff Alert Types ----------
+
+export interface PluginCatalogEntry {
+  id: string;
+  name: string;
+  version: string;
+  protocol: string;
+  runtimeKind: string;
+  author: string;
+  category: string;
+  icon: string;
+  description: string;
+  homepage: string;
+  minAppVersion: string;
+  permissions: string[];
+  tags: string[];
+  manifestUrl: string;
+  manifestSha256: string;
+  schemaUrl: string;
+  schemaSha256: string;
+  packageSha256: string;
+  sourceUrl: string;
+  isOfficial: boolean;
+}
+
+export interface PluginSchemaOption {
+  value: string;
+  label: string;
+}
+
+export interface PluginSchemaQuickAction {
+  id: string;
+  label: string;
+}
+
+export interface PluginSchemaField {
+  key: string;
+  type: "text" | "url" | "password" | "number" | "select" | "boolean" | "handoff_sources" | string;
+  label: string;
+  description?: string;
+  default?: unknown;
+  min?: number;
+  max?: number;
+  placeholder?: string;
+  options?: PluginSchemaOption[];
+}
+
+export interface PluginSchemaDoc {
+  schemaVersion?: number;
+  pluginId?: string;
+  title?: string;
+  description?: string;
+  quickActions?: PluginSchemaQuickAction[];
+  fields?: PluginSchemaField[];
+}
+
+export interface SourceConnectionState {
+  sourceId: string;
+  sourceName: string;
+  mode: string;
+  connected: boolean;
+  lastEventAt?: string;
+  lastError?: string;
+}
+
+export interface PluginRuntimeStatus {
+  running: boolean;
+  dndEnabled: boolean;
+  activeSources: number;
+  connectedSources: number;
+  pendingAlerts: number;
+  lastEventAt?: string;
+  lastError?: string;
+  sourceStates: SourceConnectionState[];
+}
+
+export interface InstalledPluginView {
+  id: string;
+  name: string;
+  version: string;
+  runtimeKind: string;
+  icon: string;
+  description: string;
+  enabled: boolean;
+  installedAt: string;
+  updatedAt: string;
+  sourceUrl: string;
+  packageSha256: string;
+  hasUpdate: boolean;
+  latestVersion?: string;
+  manifest: Record<string, unknown>;
+  schema: PluginSchemaDoc;
+  config: Record<string, unknown>;
+}
+
+export interface PluginMarketState {
+  catalog: PluginCatalogEntry[];
+  installed: InstalledPluginView[];
+  customSources: string[];
+  catalogSourceNote: string;
+  warnings: string[];
+  lastRefreshedAt: string;
+  handoffRuntime: PluginRuntimeStatus;
+}
+
+export interface RemoteHandoffSource {
+  id: string;
+  name: string;
+  enabled: boolean;
+  protocol: string;
+  endpointUrl: string;
+  streamUrl: string;
+  ackUrlTemplate: string;
+  authHeaderName: string;
+  authToken: string;
+  hasAuthToken?: boolean;
+  clearAuthToken?: boolean;
+  transport: "sse_with_poll_fallback" | "poll" | string;
+  pollIntervalSec: number;
+  minPriority?: "P0" | "P1" | "P2" | string;
+  ignoreRateLimited?: boolean;
+}
+
+export interface ParsedHandoffConfig {
+  protocol: string;
+  name: string;
+  endpointUrl: string;
+  streamUrl: string;
+  ackUrlTemplate: string;
+  authHeaderName: string;
+  authToken: string;
+  pollIntervalSec: number;
+  minPriority: "P0" | "P1" | "P2" | string;
+  ignoreRateLimited: boolean;
+}
+
+export interface HandoffConnectionTestResult {
+  ok: boolean;
+  sourceName: string;
+  schemaVersion: string;
+  pendingCount: number;
+  totalCount: number;
+  latencyMs: number;
+  message: string;
+}
+
+export interface HandoffAlertItem {
+  id: string;
+  title: string;
+  summary: string;
+  value_badge: string;
+  priority: "P0" | "P1" | "P2" | string;
+  mode: "replayable" | "live_session" | string;
+  status: string;
+  steps: string[];
+  action_url: string;
+  launch_mode: string;
+  expires_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  rate_limited: boolean;
+  snoozed_until?: string | null;
+  ack_url?: string | null;
+}
+
+export interface AttentionAlertPayload {
+  sourceId: string;
+  sourceName: string;
+  item: HandoffAlertItem;
+  ackUrl: string;
+  snoozeMinutes: number;
+  launchContainer: "browser_app" | "browser_tab" | "builtin_webview" | string;
+  enableSound: boolean;
+  dndEnabled: boolean;
+  isLocalTest: boolean;
+  queueTotal: number;
+  theme: "system" | "light" | "dark" | string;
+  sequence: number;
+}

@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./App.css";
+import { AttentionAlertWindow } from "./components/AttentionAlertWindow";
 import { EyedropperOverlay } from "./components/EyedropperOverlay";
 import { PinWindow } from "./components/PinWindow";
 import { QuickPopupBar } from "./components/QuickPopupBar";
@@ -41,6 +42,9 @@ export function resolveRootView(): React.ReactElement {
   }
   if (view === "topmost-hud") {
     return <TopmostHud />;
+  }
+  if (view === "attention-alert") {
+    return <AttentionAlertWindow />;
   }
   if (view === "snip-overlay") {
     return <SnipOverlay />;

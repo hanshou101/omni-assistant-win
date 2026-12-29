@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "remote-handoff-alert",
+  "title": "远程人工接力强提醒配置",
+  "description": "兼容任意实现 omni.handoff.v1 通用协议的服务端，支持多来源并行监听；凭据仅保存在本机 %LOCALAPPDATA%\\OmniAssistant\\，绝不写入日志。",
+  "quickActions": [
+    {
+      "id": "paste_config_json",
+      "label": "📋 一键粘贴服务端配置 JSON"
+    },
+    {
+      "id": "test_connection",
+      "label": "🔌 测试连接"
+    },
+    {
+      "id": "send_local_test_alert",
+      "label": "🔔 发送本地测试弹窗"
+    }
+  ],
+  "fields": [
+    {
+      "key": "sources",
+      "type": "handoff_sources",
+      "label": "远程接力来源（支持多来源）",
+      "description": "每个来源对接一个 omni.handoff.v1 服务端点，支持 SSE 实时流＋轮询兜底与独立鉴权令牌。",
+      "default": []
+    },
+    {
+      "key": "minPriority",
+      "type": "select",
+      "label": "最低提醒优先级",
+      "description": "仅对达到或高于此优先级的任务弹出置顶强提醒（P0 最高）。",
+      "default": "P1",
+      "options": [
+        {
+          "value": "P0",
+          "label": "仅 P0（紧急 / 高价值）"
+        },
+        {
+          "value": "P1",
+          "label": "P0 + P1（推荐默认）"
+        },
+        {
+          "value": "P2",
+          "label": "全部优先级（P0 + P1 + P2）"
+        }
+      ]
+    },
+    {
+      "key": "ignoreRateLimited",
+      "type": "boolean",
+      "label": "忽略限流 / 冷却中的任务",
+      "description": "开启后自动过滤服务端标记为限流冷却的条目，避免无效打扰。",
+      "default": true
+    },
+    {
+      "key": "snoozeMinutes",
+      "type": "number",
+      "label": "暂缓再提醒时长（分钟）",
+      "description": "在置顶弹窗点击「稍后再提醒」时的默认冷却时长（1–1440 分钟）。",
+      "default": 15,
+      "min": 1,
+      "max": 1440
+    },
+    {
+      "key": "launchContainer",
+      "type": "select",
+      "label": "点「确定」后的启动容器",
+      "description": "默认复用 Chrome/Edge 独立 --app 前置窗口，自动继承已有登录态与网络代理。",
+      "default": "browser_app",
+      "options": [
+        {
+          "value": "browser_app",
+          "label": "独立浏览器应用窗（Chrome/Edge --app，推荐）"
+        },
+        {
+          "value": "browser_tab",
+          "label": "系统默认浏览器新标签页"
+        },
+        {
+          "value": "builtin_webview",
+          "label": "内置独立 WebView2 窗口"
+        }
+      ]
+    },
+    {
+      "key": "enableSound",
+      "type": "boolean",
+      "label": "强提醒提示音",
+      "description": "置顶大窗弹出时播放清脆提示音，提升即时响应率。",
+      "default": true
+    },
+    {
+      "key": "dndEnabled",
+      "type": "boolean",
+      "label": "免打扰模式（暂挂强提醒）",
+      "description": "开启后立即停止后台网络监听并不再弹出置顶强提醒；与系统托盘快捷菜单实时双向同步。",
+      "default": false
+    }
+  ]
+}

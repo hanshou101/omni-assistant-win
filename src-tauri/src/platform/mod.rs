@@ -562,6 +562,13 @@ pub fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
+pub fn play_attention_alert_sound() {
+    #[cfg(windows)]
+    {
+        windows::system_actions::play_attention_alert_sound();
+    }
+}
+
 pub fn install_hkcu_context_menu(exe_path: &str) -> Result<ContextMenuStatus, String> {
     #[cfg(windows)]
     {

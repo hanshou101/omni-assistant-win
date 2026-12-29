@@ -20,7 +20,7 @@ describe("v0.2.7 Single Source of Truth Settings Tab Registry", () => {
     window.history.replaceState({}, "", "/");
   });
 
-  it("defines exact MECE 7 tabs in order with zero duplicate IDs or labels and only one '轮盘' tab", () => {
+  it("defines exact MECE 8 tabs in order with zero duplicate IDs or labels and only one '轮盘' tab", () => {
     expect(VALID_SETTINGS_TABS).toEqual([
       "interaction",
       "radial_actions",
@@ -28,6 +28,7 @@ describe("v0.2.7 Single Source of Truth Settings Tab Registry", () => {
       "search_url",
       "ask_prompts",
       "obsidian",
+      "plugins",
       "system",
     ]);
     expect(DEFAULT_SETTINGS_TAB).toBe("interaction");
@@ -38,12 +39,13 @@ describe("v0.2.7 Single Source of Truth Settings Tab Registry", () => {
       "搜索与网页",
       "补充提问",
       "Obsidian 插件",
+      "插件市场",
       "系统与更新",
     ]);
 
     // Zero duplicates across IDs and labels
-    expect(new Set(SETTINGS_TABS.map((t) => t.id)).size).toBe(7);
-    expect(new Set(SETTINGS_TABS.map((t) => t.label)).size).toBe(7);
+    expect(new Set(SETTINGS_TABS.map((t) => t.id)).size).toBe(8);
+    expect(new Set(SETTINGS_TABS.map((t) => t.label)).size).toBe(8);
 
     // "轮盘" must appear in only ONE tab label (`radial_actions`), never duplicated in `interaction`
     const wheelLabelTabs = SETTINGS_TABS.filter((t) => t.label.includes("轮盘"));
@@ -96,9 +98,9 @@ describe("v0.2.7 MECE 7-Tab Settings IA, Zero Duplication & Interactive Desktop 
     render(<SettingsWindow api={api} />);
     await waitFor(() => expect(emitNav).not.toBeNull());
 
-    // Verify all 7 tabs render in the sidebar in exact order
+    // Verify all 8 tabs render in the sidebar in exact order
     const tabs = screen.getAllByRole("tab");
-    expect(tabs).toHaveLength(7);
+    expect(tabs).toHaveLength(8);
     expect(tabs.map((el) => el.getAttribute("data-testid"))).toEqual([
       "settings-tab-interaction",
       "settings-tab-radial_actions",
@@ -106,6 +108,7 @@ describe("v0.2.7 MECE 7-Tab Settings IA, Zero Duplication & Interactive Desktop 
       "settings-tab-search_url",
       "settings-tab-ask_prompts",
       "settings-tab-obsidian",
+      "settings-tab-plugins",
       "settings-tab-system",
     ]);
 

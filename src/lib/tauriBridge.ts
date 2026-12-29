@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ActionExecutionResult,
   ActionsConfig,
+  AttentionAlertPayload,
   BootstrapState,
   BridgeStatusSummary,
   ContextMenuStatus,
@@ -10,6 +11,7 @@ import type {
   ExecuteActionRequest,
   FinishSnipRequest,
   FinishSnipResponse,
+  HandoffConnectionTestResult,
   ImageProcessOp,
   ImageProcessResult,
   LocalSettings,
@@ -18,14 +20,17 @@ import type {
   ObsidianVaultInfo,
   OcrResultPayload,
   PanelLayoutPayload,
+  ParsedHandoffConfig,
   PinImagePayload,
   PixelMagnifierPatch,
+  PluginMarketState,
   PluginSyncResult,
   QrScanResult,
   QuickPopupStatePayload,
   RadialModePayload,
   RadialMovePayload,
   RadialOpenPayload,
+  RemoteHandoffSource,
   ScreenRect,
   SnipSessionSnapshot,
   StandaloneVlmConfig,
@@ -67,6 +72,8 @@ export const EVENT_QUICK_POPUP_STATE = "omni://quick-popup-state";
 export const EVENT_TOOL_RESULT_OPEN = "omni://tool-result-open";
 export const EVENT_TOPMOST_HUD = "omni://topmost-hud";
 export const EVENT_TOPMOST_UPDATED = "omni://topmost-updated";
+export const EVENT_ATTENTION_ALERT = "omni://attention-alert";
+export const EVENT_PLUGINS_UPDATED = "omni://plugins-updated";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -150,6 +157,27 @@ export interface OmniBridgeApi {
   getTopmostHudState(): Promise<TopmostHudPayload | null>;
   hideTopmostHud(): Promise<void>;
 
+  // v0.2.8 Optional Plugin Marketplace & Remote Handoff Alert
+  getPluginMarketState(forceRefresh?: boolean): Promise<PluginMarketState>;
+  installPlugin(pluginId: string): Promise<PluginMarketState>;
+  setPluginEnabled(pluginId: string, enabled: boolean): Promise<PluginMarketState>;
+  uninstallPlugin(pluginId: string, keepConfig: boolean): Promise<PluginMarketState>;
+  savePluginConfig(pluginId: string, config: Record<string, unknown>): Promise<PluginMarketState>;
+  updatePluginMarketSources(sources: string[]): Promise<PluginMarketState>;
+  parseHandoffConfigJson(rawJson: string): Promise<ParsedHandoffConfig>;
+  testHandoffSource(
+    source: RemoteHandoffSource,
+    minPriority?: string,
+    ignoreRateLimited?: boolean,
+  ): Promise<HandoffConnectionTestResult>;
+  triggerLocalTestAttentionAlert(): Promise<void>;
+  getAttentionAlertState(): Promise<AttentionAlertPayload | null>;
+  respondAttentionAlert(
+    action: "opened" | "snooze" | "dismiss" | "hide_only",
+    snoozeMinutes?: number,
+  ): Promise<void>;
+  setHandoffDnd(enabled: boolean): Promise<boolean>;
+
   // Backend push events
   onContextUpdated(cb: (payload: ContextPayload) => void): Promise<UnlistenFn>;
   onPanelLayout(cb: (layout: PanelLayoutPayload) => void): Promise<UnlistenFn>;
@@ -172,6 +200,8 @@ export interface OmniBridgeApi {
   onToolResultOpen(cb: (payload: ToolResultPayload) => void): Promise<UnlistenFn>;
   onTopmostHud(cb: (payload: TopmostHudPayload) => void): Promise<UnlistenFn>;
   onTopmostUpdated(cb: (payload: TopmostStateSnapshot) => void): Promise<UnlistenFn>;
+  onAttentionAlert(cb: (payload: AttentionAlertPayload) => void): Promise<UnlistenFn>;
+  onPluginsUpdated(cb: () => void): Promise<UnlistenFn>;
 }
 
 const noopUnlisten: UnlistenFn = () => {};
@@ -255,6 +285,9 @@ export function createTauriBridgeApi(): OmniBridgeApi {
           ...(settings.topmostBorderColor !== undefined
             ? { topmostBorderColor: settings.topmostBorderColor }
             : {}),
+          ...(settings.pluginMarketSources !== undefined
+            ? { pluginMarketSources: settings.pluginMarketSources }
+            : {}),
         },
       }),
     updateAskPreferences: (request) =>
@@ -325,6 +358,36 @@ export function createTauriBridgeApi(): OmniBridgeApi {
       invoke<number>("unpin_all_topmost_windows_cmd", { showHud }),
     getTopmostHudState: () => invoke<TopmostHudPayload | null>("get_topmost_hud_state"),
     hideTopmostHud: () => invoke<void>("hide_topmost_hud_cmd"),
+
+    getPluginMarketState: (forceRefresh = false) =>
+      invoke<PluginMarketState>("get_plugin_market_state", { forceRefresh }),
+    installPlugin: (pluginId) => invoke<PluginMarketState>("install_plugin_cmd", { pluginId }),
+    setPluginEnabled: (pluginId, enabled) =>
+      invoke<PluginMarketState>("set_plugin_enabled_cmd", { pluginId, enabled }),
+    uninstallPlugin: (pluginId, keepConfig) =>
+      invoke<PluginMarketState>("uninstall_plugin_cmd", { pluginId, keepConfig }),
+    savePluginConfig: (pluginId, config) =>
+      invoke<PluginMarketState>("save_plugin_config_cmd", { pluginId, config }),
+    updatePluginMarketSources: (sources) =>
+      invoke<PluginMarketState>("update_plugin_market_sources_cmd", { sources }),
+    parseHandoffConfigJson: (rawJson) =>
+      invoke<ParsedHandoffConfig>("parse_handoff_config_json_cmd", { rawJson }),
+    testHandoffSource: (source, minPriority, ignoreRateLimited) =>
+      invoke<HandoffConnectionTestResult>("test_handoff_source_cmd", {
+        request: {
+          source,
+          ...(minPriority !== undefined ? { minPriority } : {}),
+          ...(ignoreRateLimited !== undefined ? { ignoreRateLimited } : {}),
+        },
+      }),
+    triggerLocalTestAttentionAlert: () => invoke<void>("trigger_local_test_attention_alert_cmd"),
+    getAttentionAlertState: () => invoke<AttentionAlertPayload | null>("get_attention_alert_state"),
+    respondAttentionAlert: (action, snoozeMinutes) =>
+      invoke<void>("respond_attention_alert_cmd", {
+        action,
+        ...(snoozeMinutes !== undefined ? { snoozeMinutes } : {}),
+      }),
+    setHandoffDnd: (enabled) => invoke<boolean>("set_handoff_dnd_cmd", { enabled }),
 
     onContextUpdated: (cb) =>
       isTauriRuntime()
@@ -409,6 +472,14 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onTopmostUpdated: (cb) =>
       isTauriRuntime()
         ? listen<TopmostStateSnapshot>(EVENT_TOPMOST_UPDATED, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onAttentionAlert: (cb) =>
+      isTauriRuntime()
+        ? listen<AttentionAlertPayload>(EVENT_ATTENTION_ALERT, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onPluginsUpdated: (cb) =>
+      isTauriRuntime()
+        ? listen<boolean>(EVENT_PLUGINS_UPDATED, () => cb())
         : Promise.resolve(noopUnlisten),
   };
 }

@@ -34,6 +34,30 @@ pub fn settings_json_path(home: &Path) -> PathBuf {
     home.join("settings.json")
 }
 
+pub fn plugins_dir(home: &Path) -> PathBuf {
+    home.join("plugins")
+}
+
+pub fn plugin_install_dir(home: &Path, plugin_id: &str) -> PathBuf {
+    plugins_dir(home).join(plugin_id)
+}
+
+pub fn installed_plugins_index_path(home: &Path) -> PathBuf {
+    plugins_dir(home).join("installed.json")
+}
+
+pub fn plugin_market_cache_path(home: &Path) -> PathBuf {
+    plugins_dir(home).join("_cache").join("catalog.json")
+}
+
+pub fn plugin_configs_dir(home: &Path) -> PathBuf {
+    home.join("plugin-configs")
+}
+
+pub fn plugin_config_path(home: &Path, plugin_id: &str) -> PathBuf {
+    plugin_configs_dir(home).join(format!("{plugin_id}.json"))
+}
+
 #[derive(Debug, Clone)]
 pub struct OfflineInboxEntry<'a> {
     pub text: &'a str,
