@@ -369,6 +369,9 @@ pub struct LocalSettings {
     /// Accent color (`#RRGGBB`) for TopMost window border & badge.
     #[serde(default = "default_topmost_border_color")]
     pub topmost_border_color: String,
+    /// Optional custom extra plugin marketplace registry JSON URLs (added alongside official registry).
+    #[serde(default)]
+    pub plugin_market_sources: Vec<String>,
 }
 
 fn default_theme() -> String {
@@ -418,6 +421,7 @@ impl Default for LocalSettings {
             topmost_border_enabled: true,
             topmost_badge_enabled: true,
             topmost_border_color: default_topmost_border_color(),
+            plugin_market_sources: Vec::new(),
         }
     }
 }
@@ -475,6 +479,7 @@ pub struct SafeLocalSettingsView {
     pub topmost_border_enabled: bool,
     pub topmost_badge_enabled: bool,
     pub topmost_border_color: String,
+    pub plugin_market_sources: Vec<String>,
 }
 
 impl LocalSettings {
@@ -557,6 +562,7 @@ impl LocalSettings {
             topmost_border_enabled: self.topmost_border_enabled,
             topmost_badge_enabled: self.topmost_badge_enabled,
             topmost_border_color: normalize_topmost_border_color(&self.topmost_border_color),
+            plugin_market_sources: self.plugin_market_sources.clone(),
         }
     }
 }

@@ -145,3 +145,16 @@ pub fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| format!("未能启动任何终端程序 (wt/pwsh/powershell/cmd): {e}"))
 }
+
+#[link(name = "user32")]
+extern "system" {
+    fn MessageBeep(utype: u32) -> i32;
+}
+
+/// Play a crisp standard Windows notification tone (MB_ICONASTERISK) without blocking the UI thread.
+pub fn play_attention_alert_sound() {
+    const MB_ICONASTERISK: u32 = 0x0000_0040;
+    unsafe {
+        let _ = MessageBeep(MB_ICONASTERISK);
+    }
+}

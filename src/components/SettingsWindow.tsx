@@ -62,6 +62,7 @@ const DEFAULT_PREVIEW_SETTINGS: LocalSettings = {
   topmostBorderEnabled: true,
   topmostBadgeEnabled: true,
   topmostBorderColor: "#2F81F7",
+  pluginMarketSources: [],
 };
 
 interface SettingsWindowProps {
@@ -71,7 +72,7 @@ interface SettingsWindowProps {
 
 export function SettingsWindow({ api: injectedApi, initialTab }: SettingsWindowProps) {
   const api = useMemo(() => injectedApi ?? createTauriBridgeApi(), [injectedApi]);
-  const [appVersion, setAppVersion] = useState("0.2.7");
+  const [appVersion, setAppVersion] = useState("0.2.8");
   const [topmostWindows, setTopmostWindows] = useState<TopmostWindowInfo[]>([]);
   const [activeTabOverride, setActiveTabOverride] = useState<SettingsTabId | undefined>(initialTab);
   const [actionsConfig, setActionsConfig] = useState<ActionsConfig>(DEFAULT_PREVIEW_ACTIONS);

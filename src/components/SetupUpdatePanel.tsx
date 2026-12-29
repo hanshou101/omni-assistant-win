@@ -25,6 +25,7 @@ import type {
   UpdateProgressEvent,
 } from "../types/protocol";
 
+import { PluginMarketplaceTab } from "./PluginMarketplaceTab";
 import { RadialActionsConfigTab } from "./RadialActionsConfigTab";
 
 export type { SettingsTabId };
@@ -1724,7 +1725,12 @@ export function SetupUpdatePanel({
           </div>
         )}
 
-        {/* TAB 7: System & Updates */}
+        {/* TAB 7: Optional Plugin Marketplace */}
+        {activeTab === "plugins" && (
+          <PluginMarketplaceTab api={api} onToast={onToast} />
+        )}
+
+        {/* TAB 8: System & Updates */}
         {activeTab === "system" && (
           <div className="settings-page" data-testid="settings-system-page">
             <header className="settings-page-header">

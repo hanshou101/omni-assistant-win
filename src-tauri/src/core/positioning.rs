@@ -484,6 +484,53 @@ pub fn compute_dual_quick_popup_positions(
     }
 }
 
+/// Compute centered high-DPI physical placement for an attention-grabbing alert or standalone
+/// foreground browser app window on the active monitor (or primary monitor fallback).
+/// Guarantees strict clamping inside the monitor work area with margin on small screens.
+pub fn compute_centered_window_placement(
+    cursor: CursorPos,
+    logical_width: i32,
+    logical_height: i32,
+    monitors: &[MonitorWorkArea],
+    min_margin_logical: i32,
+) -> PanelPlacement {
+    let fallback_monitor = MonitorWorkArea {
+        work_area: ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        },
+        scale_factor: 1.0,
+    };
+
+    let monitor = select_monitor_for_cursor(cursor, monitors).unwrap_or(fallback_monitor);
+    let scale = if monitor.scale_factor.is_finite() && monitor.scale_factor > 0.25 {
+        monitor.scale_factor
+    } else {
+        1.0
+    };
+    let work = monitor.work_area;
+    let margin = ((min_margin_logical.max(0) as f64) * scale).round() as i32;
+    let max_w = (work.width - margin * 2).max(280).min(work.width.max(1));
+    let max_h = (work.height - margin * 2).max(220).min(work.height.max(1));
+
+    let phys_w = ((logical_width.max(280) as f64) * scale).round() as i32;
+    let phys_h = ((logical_height.max(220) as f64) * scale).round() as i32;
+    let eff_w = phys_w.min(max_w);
+    let eff_h = phys_h.min(max_h);
+
+    let x = work.x + ((work.width - eff_w) / 2).max(0);
+    let y = work.y + ((work.height - eff_h) / 2).max(0);
+
+    PanelPlacement {
+        x,
+        y,
+        width: eff_w,
+        height: eff_h,
+    }
+}
+
 pub(crate) fn select_monitor_for_cursor(
     cursor: CursorPos,
     monitors: &[MonitorWorkArea],
@@ -786,6 +833,18 @@ mod tests {
         assert!(second.x >= first.body.x + first.body.width);
         assert!(second.x + second.width <= 1920);
         assert_eq!(first.top_bar.width, second.x + second.width - first.body.x);
+
+        let alert_pos =
+            compute_centered_window_placement(CursorPos { x: 400, y: 400 }, 580, 490, &mon, 24);
+        assert!(alert_pos.x >= 0 && alert_pos.x + alert_pos.width <= 1920);
+        assert!(alert_pos.y >= 0 && alert_pos.y + alert_pos.height <= 1040);
+        assert!(((alert_pos.x + alert_pos.width / 2) - 960).abs() <= 1);
+        assert!(((alert_pos.y + alert_pos.height / 2) - 520).abs() <= 1);
+
+        let browser_pos =
+            compute_centered_window_placement(CursorPos { x: 400, y: 400 }, 1280, 860, &mon, 36);
+        assert!(browser_pos.x >= 0 && browser_pos.x + browser_pos.width <= 1920);
+        assert!(browser_pos.y >= 0 && browser_pos.y + browser_pos.height <= 1040);
     }
 
     proptest! {

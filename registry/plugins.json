@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-29T09:30:00Z",
+  "plugins": [
+    {
+      "id": "remote-handoff-alert",
+      "name": "远程人工接力强提醒",
+      "version": "1.0.0",
+      "protocol": "omni.handoff.v1",
+      "runtimeKind": "remote_handoff_v1",
+      "author": "OmniAssistant Official",
+      "category": "automation",
+      "icon": "🚨",
+      "description": "对接通用 omni.handoff.v1 协议（SSE 实时流＋轮询兜底），当远端自动化流程需要人工介入（验证码、滑块、二次确认）时在屏幕正中弹出置顶强提醒大窗，一键前置拉起独立浏览器应用窗直达现场并跨端同步收起。",
+      "homepage": "https://github.com/hanshou101/omni-assistant-win/blob/main/docs/PLUGIN-PROTOCOL-HANDOFF-V1.md",
+      "minAppVersion": "0.2.8",
+      "permissions": [
+        "network_outbound",
+        "attention_window",
+        "audio_alert",
+        "browser_launch"
+      ],
+      "tags": [
+        "强提醒",
+        "人工接力",
+        "SSE",
+        "omni.handoff.v1"
+      ],
+      "manifestUrl": "https://raw.githubusercontent.com/hanshou101/omni-assistant-win/main/registry/plugins/remote-handoff-alert/manifest.json",
+      "manifestSha256": "5e8a0fe9d0abcfc89c93033d44d60beed726b283f29cdd9a807ebe43b1cf612d",
+      "schemaUrl": "https://raw.githubusercontent.com/hanshou101/omni-assistant-win/main/registry/plugins/remote-handoff-alert/schema.json",
+      "schemaSha256": "d5be661f0663b9dd35793b746f98fac00ea7e8142d693a9991dfec3890ffb215",
+      "packageSha256": "60a58d9fd5fd528819d17209ceacfa5771dd45b0038d990a0b40f23c1b173384"
+    }
+  ]
+}

@@ -507,6 +507,17 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     }
 }
 
+pub fn read_clipboard_text() -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::clipboard::read_clipboard_unicode_text()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub fn clean_clipboard_to_plain_text() -> Result<String, String> {
     #[cfg(windows)]
     {
@@ -559,6 +570,13 @@ pub fn open_terminal_in_dir(dir: &Path) -> Result<(), String> {
     {
         let _ = dir;
         Err("打开 Windows 终端仅在 Windows 平台可用".to_string())
+    }
+}
+
+pub fn play_attention_alert_sound() {
+    #[cfg(windows)]
+    {
+        windows::system_actions::play_attention_alert_sound();
     }
 }
 

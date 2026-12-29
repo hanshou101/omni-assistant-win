@@ -5,6 +5,7 @@ export type SettingsTabId =
   | "search_url"
   | "ask_prompts"
   | "obsidian"
+  | "plugins"
   | "system";
 
 export interface SettingsTabMeta {
@@ -17,7 +18,7 @@ export interface SettingsTabMeta {
 export const DEFAULT_SETTINGS_TAB: SettingsTabId = "interaction";
 
 /**
- * Single Source of Truth for Settings window navigation tabs (MECE 7-tab IA).
+ * Single Source of Truth for Settings window navigation tabs (MECE 8-tab IA).
  * Shared across `src/main.tsx`, `src/components/SettingsWindow.tsx`, and
  * `src/components/SetupUpdatePanel.tsx` (mirrored by `VALID_SETTINGS_TABS` in Rust).
  */
@@ -57,6 +58,12 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
     icon: "🔌",
     label: "Obsidian 插件",
     desc: "仓库扫描与一键同步",
+  },
+  {
+    id: "plugins",
+    icon: "🧩",
+    label: "插件市场",
+    desc: "可选扩展插件与远程强提醒",
   },
   {
     id: "system",

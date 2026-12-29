@@ -1,3 +1,4 @@
+pub mod attention_alert;
 pub mod core;
 pub mod platform;
 pub mod popup;
@@ -23,6 +24,7 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tokio::sync::watch;
 
+use crate::attention_alert::{ATTENTION_ALERT_LABEL, EVENT_PLUGINS_UPDATED};
 use crate::core::actions::{filter_and_rank_actions, ActionsConfig};
 use crate::core::bridge_models::BridgeStatusSummary;
 use crate::core::cli::CliCommand;
@@ -73,6 +75,17 @@ use crate::services::executor::{
     ActionExecutionResult, ExecuteActionRequest,
 };
 use crate::services::memory_keeper::WebViewMemoryKeeper;
+use crate::services::plugin_market::{
+    build_installed_plugin_views, fetch_marketplace_catalog, install_or_update_plugin,
+    load_plugin_config_raw, normalize_custom_market_sources, save_plugin_config_merged,
+    set_plugin_enabled, uninstall_plugin, write_plugin_config_raw, PluginCatalogFetchResult,
+    PluginMarketState, REMOTE_HANDOFF_PLUGIN_ID,
+};
+use crate::services::plugin_runtime::{
+    parse_handoff_config_json, resolve_stored_source_token, send_handoff_ack,
+    test_handoff_source_connection, AttentionAlertPayload, HandoffConnectionTestResult,
+    ParsedHandoffConfig, PluginRuntimeManager, RemoteHandoffPluginConfig, RemoteHandoffSource,
+};
 use crate::services::plugin_sync::{
     discover_obsidian_vaults, sync_obsidian_plugin, ObsidianVaultInfo, PluginSyncResult,
 };
@@ -188,6 +201,7 @@ pub struct TrayToggleItems {
     pub quick_popup_mode: CheckMenuItem<Wry>,
     pub double_tap_ctrl: CheckMenuItem<Wry>,
     pub auto_hide_blur: CheckMenuItem<Wry>,
+    pub handoff_dnd: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
     pub context_menu: CheckMenuItem<Wry>,
     pub update_item: MenuItem<Wry>,
@@ -227,6 +241,9 @@ pub struct AppState {
     pub topmost_rt: Mutex<topmost::TopmostRuntime>,
     pub topmost_overlay: Mutex<Option<platform::TopmostOverlayHandle>>,
     pub topmost_hud_window_lock: Mutex<()>,
+    pub plugin_runtime: Arc<PluginRuntimeManager>,
+    pub plugin_catalog_cache: RwLock<Option<PluginCatalogFetchResult>>,
+    pub attention_alert_window_lock: Mutex<()>,
 }
 
 impl AppState {
@@ -321,6 +338,8 @@ struct UpdateSafeSettingsRequest {
     topmost_badge_enabled: Option<bool>,
     #[serde(default)]
     topmost_border_color: Option<String>,
+    #[serde(default)]
+    plugin_market_sources: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1931,6 +1950,7 @@ pub const VALID_SETTINGS_TABS: &[&str] = &[
     "search_url",
     "ask_prompts",
     "obsidian",
+    "plugins",
     "system",
 ];
 
@@ -2226,6 +2246,9 @@ fn update_local_settings(
     if let Some(ref c) = settings.topmost_border_color {
         current.topmost_border_color = normalize_topmost_border_color(c);
     }
+    if let Some(ref srcs) = settings.plugin_market_sources {
+        current.plugin_market_sources = normalize_custom_market_sources(srcs);
+    }
 
     save_settings(&state.settings_path, &current)?;
     topmost::sync_overlay_visual_config(&state, &current);
@@ -2379,6 +2402,316 @@ fn hide_topmost_hud_cmd(app: AppHandle) {
     topmost::hide_topmost_hud(&app);
 }
 
+// ---------- v0.2.8 Optional Plugin Marketplace & Remote Handoff Alert Commands ----------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TestHandoffSourceRequest {
+    source: RemoteHandoffSource,
+    #[serde(default)]
+    min_priority: Option<String>,
+    #[serde(default)]
+    ignore_rate_limited: Option<bool>,
+}
+
+async fn build_plugin_market_state(
+    state: &Arc<AppState>,
+    force_refresh: bool,
+) -> PluginMarketState {
+    let custom_sources = state
+        .settings
+        .read()
+        .map(|s| normalize_custom_market_sources(&s.plugin_market_sources))
+        .unwrap_or_default();
+
+    let cached_opt = if !force_refresh {
+        state
+            .plugin_catalog_cache
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+    } else {
+        None
+    };
+
+    let fetch_res = match cached_opt {
+        Some(existing) => existing,
+        None => {
+            let fresh = fetch_marketplace_catalog(&state.home_dir, &custom_sources, true).await;
+            if let Ok(mut slot) = state.plugin_catalog_cache.write() {
+                *slot = Some(fresh.clone());
+            }
+            fresh
+        }
+    };
+
+    let installed = build_installed_plugin_views(&state.home_dir, &fetch_res.catalog);
+    let handoff_runtime = state.plugin_runtime.status_snapshot();
+
+    PluginMarketState {
+        catalog: fetch_res.catalog,
+        installed,
+        custom_sources,
+        catalog_source_note: fetch_res.catalog_source_note,
+        warnings: fetch_res.warnings,
+        last_refreshed_at: fetch_res.last_refreshed_at,
+        handoff_runtime,
+    }
+}
+
+#[tauri::command]
+async fn get_plugin_market_state(
+    force_refresh: Option<bool>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PluginMarketState, String> {
+    Ok(build_plugin_market_state(&state, force_refresh.unwrap_or(false)).await)
+}
+
+#[tauri::command]
+async fn install_plugin_cmd(
+    app: AppHandle,
+    plugin_id: String,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PluginMarketState, String> {
+    let custom_sources = state
+        .settings
+        .read()
+        .map(|s| normalize_custom_market_sources(&s.plugin_market_sources))
+        .unwrap_or_default();
+
+    let catalog_res = match state
+        .plugin_catalog_cache
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+    {
+        Some(existing) if existing.catalog.iter().any(|p| p.id == plugin_id) => existing,
+        _ => {
+            let fresh = fetch_marketplace_catalog(&state.home_dir, &custom_sources, true).await;
+            if let Ok(mut slot) = state.plugin_catalog_cache.write() {
+                *slot = Some(fresh.clone());
+            }
+            fresh
+        }
+    };
+
+    let entry = catalog_res
+        .catalog
+        .iter()
+        .find(|p| p.id == plugin_id)
+        .cloned()
+        .ok_or_else(|| format!("插件市场中未找到插件: {plugin_id}"))?;
+
+    install_or_update_plugin(&state.home_dir, &entry).await?;
+    attention_alert::reconcile_handoff_plugin_runtime(&app, &state);
+    let _ = app.emit(EVENT_PLUGINS_UPDATED, true);
+    Ok(build_plugin_market_state(&state, false).await)
+}
+
+#[tauri::command]
+async fn set_plugin_enabled_cmd(
+    app: AppHandle,
+    plugin_id: String,
+    enabled: bool,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PluginMarketState, String> {
+    set_plugin_enabled(&state.home_dir, &plugin_id, enabled)?;
+    attention_alert::reconcile_handoff_plugin_runtime(&app, &state);
+    let _ = app.emit(EVENT_PLUGINS_UPDATED, true);
+    Ok(build_plugin_market_state(&state, false).await)
+}
+
+#[tauri::command]
+async fn uninstall_plugin_cmd(
+    app: AppHandle,
+    plugin_id: String,
+    keep_config: bool,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PluginMarketState, String> {
+    uninstall_plugin(&state.home_dir, &plugin_id, keep_config)?;
+    attention_alert::reconcile_handoff_plugin_runtime(&app, &state);
+    let _ = app.emit(EVENT_PLUGINS_UPDATED, true);
+    Ok(build_plugin_market_state(&state, false).await)
+}
+
+#[tauri::command]
+async fn save_plugin_config_cmd(
+    app: AppHandle,
+    plugin_id: String,
+    config: serde_json::Value,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PluginMarketState, String> {
+    save_plugin_config_merged(&state.home_dir, &plugin_id, config)?;
+    attention_alert::reconcile_handoff_plugin_runtime(&app, &state);
+    let _ = app.emit(EVENT_PLUGINS_UPDATED, true);
+    Ok(build_plugin_market_state(&state, false).await)
+}
+
+#[tauri::command]
+async fn update_plugin_market_sources_cmd(
+    app: AppHandle,
+    sources: Vec<String>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<PluginMarketState, String> {
+    let normalized = normalize_custom_market_sources(&sources);
+    let safe_view = {
+        let mut guard = state
+            .settings
+            .write()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        guard.plugin_market_sources = normalized;
+        save_settings(&state.settings_path, &guard)?;
+        guard.to_safe_view()
+    };
+    let _ = app.emit(EVENT_SETTINGS_UPDATED, &safe_view);
+    Ok(build_plugin_market_state(&state, true).await)
+}
+
+#[tauri::command]
+fn parse_handoff_config_json_cmd(raw_json: String) -> Result<ParsedHandoffConfig, String> {
+    parse_handoff_config_json(&raw_json)
+}
+
+#[tauri::command]
+async fn test_handoff_source_cmd(
+    request: TestHandoffSourceRequest,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<HandoffConnectionTestResult, String> {
+    let mut source = request.source;
+    if source.auth_token.trim().is_empty() {
+        if let Some(stored) = resolve_stored_source_token(&state.home_dir, &source.id) {
+            source.auth_token = stored;
+        }
+    }
+    let cfg = RemoteHandoffPluginConfig::from_json_value(&load_plugin_config_raw(
+        &state.home_dir,
+        REMOTE_HANDOFF_PLUGIN_ID,
+    ));
+    let min_priority = request
+        .min_priority
+        .as_deref()
+        .or(source.min_priority.as_deref())
+        .unwrap_or(&cfg.min_priority);
+    let ignore_rl = request
+        .ignore_rate_limited
+        .or(source.ignore_rate_limited)
+        .unwrap_or(cfg.ignore_rate_limited);
+
+    test_handoff_source_connection(&source, min_priority, ignore_rl).await
+}
+
+#[tauri::command]
+async fn trigger_local_test_attention_alert_cmd(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let cfg = RemoteHandoffPluginConfig::from_json_value(&load_plugin_config_raw(
+        &state.home_dir,
+        REMOTE_HANDOFF_PLUGIN_ID,
+    ));
+    let payload = attention_alert::build_local_test_alert_payload(&state, &cfg);
+    attention_alert::spawn_show_attention_alert(&app, &state, payload);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_attention_alert_state(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Option<AttentionAlertPayload> {
+    state.plugin_runtime.current_alert()
+}
+
+#[tauri::command]
+async fn respond_attention_alert_cmd(
+    app: AppHandle,
+    action: String,
+    snooze_minutes: Option<u32>,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let norm_action = action.trim().to_ascii_lowercase();
+    let theme = state
+        .settings
+        .read()
+        .map(|s| s.theme.clone())
+        .unwrap_or_else(|_| "system".into());
+
+    let app_show = app.clone();
+    let state_show = Arc::clone(&state);
+    let app_hide = app.clone();
+    let state_hide = Arc::clone(&state);
+    let show_cb: crate::services::plugin_runtime::AlertShowCallback = Arc::new(move |payload| {
+        attention_alert::spawn_show_attention_alert(&app_show, &state_show, payload);
+    });
+    let hide_cb: crate::services::plugin_runtime::AlertHideCallback = Arc::new(move || {
+        attention_alert::hide_attention_alert(&app_hide, &state_hide);
+    });
+
+    let Some((handled_payload, auth_pair)) = state.plugin_runtime.handle_local_user_response(
+        &norm_action,
+        snooze_minutes,
+        &state.home_dir,
+        &theme,
+        &show_cb,
+        &hide_cb,
+    ) else {
+        attention_alert::hide_attention_alert(&app, &state);
+        return Ok(());
+    };
+
+    if norm_action == "opened" {
+        // Send non-blocking remote ack first (when not a local test preview), then launch target URL immediately!
+        if !handled_payload.is_local_test && !handled_payload.ack_url.trim().is_empty() {
+            let ack_url = handled_payload.ack_url.clone();
+            let (hname, htok) =
+                auth_pair.unwrap_or_else(|| ("Authorization".into(), String::new()));
+            let snz = snooze_minutes.unwrap_or(handled_payload.snooze_minutes);
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = send_handoff_ack(&ack_url, &hname, &htok, "opened", snz).await {
+                    tracing::warn!("remote handoff ack(opened) failed: {e}");
+                }
+            });
+        }
+        attention_alert::spawn_launch_handoff_url(
+            app.clone(),
+            Arc::clone(&state),
+            handled_payload.item.action_url.clone(),
+            handled_payload.launch_container.clone(),
+        );
+    } else if matches!(norm_action.as_str(), "snooze" | "dismiss")
+        && !handled_payload.is_local_test
+        && !handled_payload.ack_url.trim().is_empty()
+    {
+        let ack_url = handled_payload.ack_url.clone();
+        let (hname, htok) = auth_pair.unwrap_or_else(|| ("Authorization".into(), String::new()));
+        let snz = snooze_minutes.unwrap_or(handled_payload.snooze_minutes);
+        let act_clone = norm_action.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = send_handoff_ack(&ack_url, &hname, &htok, &act_clone, snz).await {
+                tracing::warn!("remote handoff ack({act_clone}) failed: {e}");
+            }
+        });
+    }
+
+    let _ = app.emit(EVENT_PLUGINS_UPDATED, true);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_handoff_dnd_cmd(
+    app: AppHandle,
+    enabled: bool,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let mut raw = load_plugin_config_raw(&state.home_dir, REMOTE_HANDOFF_PLUGIN_ID);
+    if let Some(obj) = raw.as_object_mut() {
+        obj.insert("dndEnabled".to_string(), serde_json::Value::Bool(enabled));
+    }
+    write_plugin_config_raw(&state.home_dir, REMOTE_HANDOFF_PLUGIN_ID, &raw)?;
+    attention_alert::reconcile_handoff_plugin_runtime(&app, &state);
+    let _ = app.emit(EVENT_PLUGINS_UPDATED, true);
+    Ok(enabled)
+}
+
 #[tauri::command]
 fn discover_obsidian_vaults_cmd(state: tauri::State<'_, Arc<AppState>>) -> Vec<ObsidianVaultInfo> {
     let settings_vault = state
@@ -2446,6 +2779,11 @@ fn relaunch_as_admin_cmd(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn copy_to_clipboard(text: String) -> Result<(), String> {
     platform::write_clipboard_text(&text)
+}
+
+#[tauri::command]
+fn read_clipboard_text() -> Option<String> {
+    platform::read_clipboard_text()
 }
 
 // ---------- Wave 2 Multimodal Commands ----------
@@ -3765,6 +4103,19 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         init_settings.auto_hide_on_blur,
         None::<&str>,
     )?;
+    let init_handoff_dnd = RemoteHandoffPluginConfig::from_json_value(&load_plugin_config_raw(
+        &state.home_dir,
+        REMOTE_HANDOFF_PLUGIN_ID,
+    ))
+    .dnd_enabled;
+    let toggle_handoff_dnd = CheckMenuItem::with_id(
+        app,
+        "toggle_handoff_dnd",
+        "远程强提醒免打扰",
+        true,
+        init_handoff_dnd,
+        None::<&str>,
+    )?;
     let sub_sep_toggles_1 = PredefinedMenuItem::separator(app)?;
     let sub_sep_toggles_2 = PredefinedMenuItem::separator(app)?;
     let quick_toggles_submenu = Submenu::with_id_and_items(
@@ -3782,6 +4133,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             &toggle_double_ctrl,
             &sub_sep_toggles_2,
             &toggle_auto_hide,
+            &toggle_handoff_dnd,
         ],
     )?;
 
@@ -3896,6 +4248,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             quick_popup_mode: toggle_quick_popup,
             double_tap_ctrl: toggle_double_ctrl,
             auto_hide_blur: toggle_auto_hide,
+            handoff_dnd: toggle_handoff_dnd,
             autostart: toggle_autostart,
             context_menu: toggle_context_menu,
             update_item,
@@ -4159,6 +4512,29 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
+            "toggle_handoff_dnd" => {
+                let state = Arc::clone(&app.state::<Arc<AppState>>());
+                let mut raw = load_plugin_config_raw(&state.home_dir, REMOTE_HANDOFF_PLUGIN_ID);
+                let next_dnd = !RemoteHandoffPluginConfig::from_json_value(&raw).dnd_enabled;
+                if let Some(obj) = raw.as_object_mut() {
+                    obj.insert("dndEnabled".to_string(), serde_json::Value::Bool(next_dnd));
+                }
+                if write_plugin_config_raw(&state.home_dir, REMOTE_HANDOFF_PLUGIN_ID, &raw).is_ok() {
+                    attention_alert::reconcile_handoff_plugin_runtime(app, &state);
+                    let _ = app.emit(EVENT_PLUGINS_UPDATED, true);
+                    let _ = app.emit(
+                        EVENT_ACTION_TOAST,
+                        ToastPayload {
+                            ok: true,
+                            message: if next_dnd {
+                                "已开启远程强提醒免打扰（暂停后台监听与置顶弹窗）".into()
+                            } else {
+                                "已关闭远程强提醒免打扰，恢复实时监听".into()
+                            },
+                        },
+                    );
+                }
+            }
             "check_and_apply_update" => {
                 let app_clone = app.clone();
                 let state = Arc::clone(&app.state::<Arc<AppState>>());
@@ -4335,6 +4711,7 @@ fn build_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
             "quit" => {
                 let state = Arc::clone(&app.state::<Arc<AppState>>());
+                state.plugin_runtime.stop_all();
                 topmost::shutdown_topmost_overlays(app, &state);
                 app.exit(0);
             }
@@ -4509,6 +4886,9 @@ pub fn run() {
         topmost_rt: Mutex::new(topmost::TopmostRuntime::default()),
         topmost_overlay: Mutex::new(None),
         topmost_hud_window_lock: Mutex::new(()),
+        plugin_runtime: Arc::new(PluginRuntimeManager::new()),
+        plugin_catalog_cache: RwLock::new(None),
+        attention_alert_window_lock: Mutex::new(()),
     });
 
     let app_state_for_setup = Arc::clone(&state);
@@ -4645,6 +5025,12 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     topmost::hide_topmost_hud(window.app_handle());
+                }
+            } else if label == ATTENTION_ALERT_LABEL {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let state = Arc::clone(&window.app_handle().state::<Arc<AppState>>());
+                    attention_alert::hide_attention_alert(window.app_handle(), &state);
                 }
             } else if matches!(label, SNIP_OVERLAY_LABEL | EYEDROPPER_OVERLAY_LABEL) {
                 if let WindowEvent::Destroyed = event {
@@ -4987,6 +5373,7 @@ pub fn run() {
                     if quit_signal_path.exists() {
                         let _ = fs::remove_file(&quit_signal_path);
                         tracing::info!("received graceful quit.signal; exiting cleanly");
+                        state_for_quit.plugin_runtime.stop_all();
                         topmost::shutdown_topmost_overlays(&app_for_quit, &state_for_quit);
                         app_for_quit.exit(0);
                         return;
@@ -5069,6 +5456,10 @@ pub fn run() {
                 }
             });
 
+            // Reconcile optional plugins on startup (strict zero-bloat: if uninstalled, disabled,
+            // or DND is enabled, spawns zero tasks and opens zero network connections).
+            attention_alert::reconcile_handoff_plugin_runtime(app.handle(), &app_state_for_setup);
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -5099,6 +5490,7 @@ pub fn run() {
             sync_obsidian_plugin_cmd,
             relaunch_as_admin_cmd,
             copy_to_clipboard,
+            read_clipboard_text,
             run_ocr_on_context,
             get_vlm_config_status,
             save_standalone_vlm_config,
@@ -5143,6 +5535,18 @@ pub fn run() {
             unpin_all_topmost_windows_cmd,
             get_topmost_hud_state,
             hide_topmost_hud_cmd,
+            get_plugin_market_state,
+            install_plugin_cmd,
+            set_plugin_enabled_cmd,
+            uninstall_plugin_cmd,
+            save_plugin_config_cmd,
+            update_plugin_market_sources_cmd,
+            parse_handoff_config_json_cmd,
+            test_handoff_source_cmd,
+            trigger_local_test_attention_alert_cmd,
+            get_attention_alert_state,
+            respond_attention_alert_cmd,
+            set_handoff_dnd_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OmniAssistant Tauri application");
@@ -5176,12 +5580,19 @@ mod lib_tests {
             QUICK_POPUP_BAR_LABEL,
             TOOL_RESULT_POPUP_LABEL,
             TOPMOST_HUD_LABEL,
+            ATTENTION_ALERT_LABEL,
         ] {
             assert!(
                 windows.contains(&required),
                 "capabilities/default.json is missing window label: {required}"
             );
         }
+
+        // Security check: untrusted external remote webview windows must NOT be in `windows`
+        assert!(
+            !windows.contains(&crate::attention_alert::HANDOFF_WEBVIEW_LABEL),
+            "handoff-webview hosts remote content and must not receive Tauri IPC capabilities"
+        );
 
         // Fine-grained security check: `quick-popup-web` must NOT be in `windows` so its untrusted
         // remote child webview (`quick-popup-web-content`) never receives Tauri IPC privileges;
@@ -5224,7 +5635,7 @@ mod lib_tests {
     }
 
     #[test]
-    fn sanitize_settings_tab_allows_all_seven_tabs_and_rejects_invalid() {
+    fn sanitize_settings_tab_allows_all_eight_tabs_and_rejects_invalid() {
         assert_eq!(
             VALID_SETTINGS_TABS,
             &[
@@ -5234,6 +5645,7 @@ mod lib_tests {
                 "search_url",
                 "ask_prompts",
                 "obsidian",
+                "plugins",
                 "system",
             ]
         );
@@ -5243,6 +5655,10 @@ mod lib_tests {
                 Some((*valid).to_string())
             );
         }
+        assert_eq!(
+            sanitize_settings_tab(Some("  PLUGINS ".into())),
+            Some("plugins".into())
+        );
         assert_eq!(
             sanitize_settings_tab(Some("  TOOLS ".into())),
             Some("tools".into())
