@@ -1,4 +1,9 @@
-import type { ContextPayload, TriggerSource, UpdateCheckResult } from "../types/protocol";
+import type {
+  ContextPayload,
+  TopmostWindowInfo,
+  TriggerSource,
+  UpdateCheckResult,
+} from "../types/protocol";
 
 const TRIGGER_LABELS: Record<TriggerSource, string> = {
   long_right_click: "长按右键",
@@ -17,6 +22,11 @@ interface ContextBannerProps {
   autoHideOnBlur?: boolean;
   showElevatedAhkHint?: boolean;
   availableUpdate?: UpdateCheckResult | null;
+  topmostWindows?: TopmostWindowInfo[];
+  topmostDrawerOpen?: boolean;
+  onToggleTopmostDrawer?: () => void;
+  onUnpinTopmostWindow?: (hwnd: number) => void;
+  onUnpinAllTopmost?: () => void;
   onCopyPixel?: (hex: string) => void;
   onTogglePin?: () => void;
   onClose?: () => void;
@@ -31,6 +41,11 @@ export function ContextBanner({
   autoHideOnBlur = true,
   showElevatedAhkHint = false,
   availableUpdate = null,
+  topmostWindows = [],
+  topmostDrawerOpen = false,
+  onToggleTopmostDrawer,
+  onUnpinTopmostWindow,
+  onUnpinAllTopmost,
   onCopyPixel,
   onTogglePin,
   onClose,
@@ -103,6 +118,18 @@ export function ContextBanner({
               框 {context.targetRect.width}×{context.targetRect.height}
             </span>
           )}
+          {topmostWindows.length > 0 && onToggleTopmostDrawer && (
+            <button
+              type="button"
+              className={`pill pill-topmost ${topmostDrawerOpen ? "is-open" : ""}`}
+              data-testid="panel-topmost-badge"
+              aria-expanded={topmostDrawerOpen}
+              title={`当前有 ${topmostWindows.length} 个已置顶窗口，点击查看并一键取消置顶`}
+              onClick={onToggleTopmostDrawer}
+            >
+              📌 已置顶 {topmostWindows.length} {topmostDrawerOpen ? "▴" : "▾"}
+            </button>
+          )}
         </div>
 
         <div className="panel-window-controls">
@@ -140,6 +167,56 @@ export function ContextBanner({
       <div className="context-preview" title={summaryText}>
         {summaryText}
       </div>
+
+      {topmostDrawerOpen && topmostWindows.length > 0 && (
+        <div
+          className="panel-topmost-drawer"
+          data-testid="panel-topmost-drawer"
+          role="region"
+          aria-label="已置顶窗口管理"
+        >
+          <div className="panel-topmost-head">
+            <span className="panel-topmost-title">
+              📌 当前已置顶窗口（{topmostWindows.length} 个）
+            </span>
+            {onUnpinAllTopmost && (
+              <button
+                type="button"
+                className="panel-topmost-clear-btn"
+                data-testid="panel-topmost-clear-all-btn"
+                onClick={onUnpinAllTopmost}
+              >
+                🧹 一键取消全部置顶
+              </button>
+            )}
+          </div>
+          <div className="panel-topmost-list">
+            {topmostWindows.map((win) => (
+              <div
+                key={win.hwnd}
+                className="panel-topmost-row"
+                data-testid={`panel-topmost-item-${win.hwnd}`}
+              >
+                <span className="panel-topmost-name" title={`${win.exe} · ${win.title}`}>
+                  <strong>[{win.exe.replace(/\.exe$/i, "") || "窗口"}]</strong>{" "}
+                  {win.title || "未命名窗口"}
+                  {win.isMinimized ? "（已最小化）" : ""}
+                </span>
+                {onUnpinTopmostWindow && (
+                  <button
+                    type="button"
+                    className="panel-topmost-unpin-btn"
+                    data-testid={`panel-topmost-unpin-${win.hwnd}`}
+                    onClick={() => onUnpinTopmostWindow(win.hwnd)}
+                  >
+                    取消置顶
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {context.terminalGuarded && (
         <div className="terminal-guard-notice" role="status" data-testid="terminal-guard-notice">

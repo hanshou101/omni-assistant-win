@@ -16,5 +16,6 @@ pub mod selection;
 pub mod settings;
 pub mod snip;
 pub mod terminal;
+pub mod topmost;
 pub mod url_template;
 pub mod vlm;

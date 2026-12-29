@@ -28,8 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::core::gesture::{
     CtrlKeyEvent, DoubleTapCtrlMachine, GestureConfig, LongRightClickMode, MiddleButtonMode,
-    MouseEvent, MouseGestureMachine, RadialHookEvent, SideButtonMode, SideButtonTrigger,
-    TriggerActivation,
+    MouseEvent, MouseGestureMachine, RadialHookEvent, RadialMoveUpdate, SideButtonMode,
+    SideButtonTrigger, TriggerActivation,
 };
 use crate::core::protocol::{ScreenRect, TriggerSource};
 use crate::platform::windows::foreground;
@@ -250,11 +250,12 @@ struct HookThreadState {
     ahk_detected: Arc<AtomicBool>,
     trigger_tx: mpsc::SyncSender<TriggerActivation>,
     radial_lifecycle_tx: mpsc::SyncSender<RadialHookEvent>,
-    radial_move_tx: mpsc::SyncSender<(i32, i32, Option<usize>)>,
+    radial_move_tx: mpsc::SyncSender<RadialMoveUpdate>,
     on_coexist_right_up: Arc<dyn Fn() + Send + Sync>,
     start_instant: Instant,
     active_timer_id: usize,
     last_move_emit_ms: u64,
+    last_move_state: (Option<usize>, bool, bool),
 }
 
 impl HookThreadState {
@@ -301,15 +302,25 @@ impl HookThreadState {
         }
         if let Some(radial_ev) = decision.radial {
             match radial_ev {
-                RadialHookEvent::Moved { dx, dy, sector } => {
-                    // Coalesce high-polling mouse updates to ~120fps max so UI stays buttery smooth
+                RadialHookEvent::Moved(upd) => {
+                    // Always emit immediately when sector / armed / outer_unlocked transitions;
+                    // coalesce intra-state coordinate jitters to ~120fps max so UI stays buttery smooth.
                     let now = self.now_ms();
-                    if now.saturating_sub(self.last_move_emit_ms) >= 8 {
+                    let next_state = (upd.sector, upd.armed, upd.outer_unlocked);
+                    if next_state != self.last_move_state
+                        || now.saturating_sub(self.last_move_emit_ms) >= 8
+                    {
                         self.last_move_emit_ms = now;
-                        let _ = self.radial_move_tx.try_send((dx, dy, sector));
+                        self.last_move_state = next_state;
+                        let _ = self.radial_move_tx.try_send(upd);
                     }
                 }
                 lifecycle_ev => {
+                    if let RadialHookEvent::Started { initial_move, .. } = lifecycle_ev {
+                        self.last_move_state = initial_move
+                            .map(|m| (m.sector, m.armed, m.outer_unlocked))
+                            .unwrap_or((None, true, true));
+                    }
                     let _ = self.radial_lifecycle_tx.try_send(lifecycle_ev);
                 }
             }
@@ -348,7 +359,7 @@ impl WinMouseHook {
     where
         F: Fn(TriggerActivation) + Send + 'static,
         R: Fn(RadialHookEvent) + Send + 'static,
-        M: Fn(i32, i32, Option<usize>) + Send + 'static,
+        M: Fn(RadialMoveUpdate) + Send + 'static,
         G: Fn() + Send + Sync + 'static,
     {
         let shared_cfg = Arc::new(SharedHookConfig::new(config));
@@ -359,7 +370,7 @@ impl WinMouseHook {
         let ahk_watcher_stop = Arc::new(AtomicBool::new(false));
         let (trigger_tx, trigger_rx) = mpsc::sync_channel::<TriggerActivation>(16);
         let (radial_lifecycle_tx, radial_lifecycle_rx) = mpsc::sync_channel::<RadialHookEvent>(32);
-        let (radial_move_tx, radial_move_rx) = mpsc::sync_channel::<(i32, i32, Option<usize>)>(4);
+        let (radial_move_tx, radial_move_rx) = mpsc::sync_channel::<RadialMoveUpdate>(4);
         let on_coexist_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(on_coexist_right_up);
 
         // Background AHK observer (every 5s)
@@ -404,8 +415,8 @@ impl WinMouseHook {
         std::thread::Builder::new()
             .name("omni-radial-move-worker".to_string())
             .spawn(move || {
-                while let Ok((dx, dy, sector)) = radial_move_rx.recv() {
-                    on_radial_move(dx, dy, sector);
+                while let Ok(upd) = radial_move_rx.recv() {
+                    on_radial_move(upd);
                 }
             })
             .map_err(|e| format!("failed to spawn radial move worker thread: {e}"))?;
@@ -446,6 +457,7 @@ impl WinMouseHook {
                         start_instant: Instant::now(),
                         active_timer_id: 0,
                         last_move_emit_ms: 0,
+                        last_move_state: (None, true, true),
                     });
                 });
 
@@ -679,7 +691,7 @@ unsafe extern "system" fn raw_input_wnd_proc(
                         state.sync_config();
                         state
                             .machine
-                            .set_dpi_scale_pct(foreground::get_dpi_scale_pct_at(
+                            .set_active_monitor(foreground::monitor_work_area_at(
                                 cursor.x, cursor.y,
                             ));
                     }
@@ -864,7 +876,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             state.sync_config();
             state
                 .machine
-                .set_dpi_scale_pct(foreground::get_dpi_scale_pct_at(x, y));
+                .set_active_monitor(foreground::monitor_work_area_at(x, y));
             if state.ctrl_machine.is_enabled() {
                 let now_ms = state.now_ms();
                 let _ = state

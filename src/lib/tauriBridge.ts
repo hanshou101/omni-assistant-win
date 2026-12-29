@@ -33,6 +33,8 @@ import type {
   SyncObsidianPluginRequest,
   ToolResultHandoffRequest,
   ToolResultPayload,
+  TopmostHudPayload,
+  TopmostStateSnapshot,
   UpdateActionsCatalogRequest,
   UpdateApplyResult,
   UpdateAskPreferencesRequest,
@@ -63,6 +65,8 @@ export const EVENT_UPDATE_AVAILABLE = "omni://update-available";
 export const EVENT_UPDATE_PROGRESS = "omni://update-progress";
 export const EVENT_QUICK_POPUP_STATE = "omni://quick-popup-state";
 export const EVENT_TOOL_RESULT_OPEN = "omni://tool-result-open";
+export const EVENT_TOPMOST_HUD = "omni://topmost-hud";
+export const EVENT_TOPMOST_UPDATED = "omni://topmost-updated";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -139,6 +143,13 @@ export interface OmniBridgeApi {
   closeToolResultPopup(): Promise<void>;
   toolResultHandoffAction(request: ToolResultHandoffRequest): Promise<string>;
 
+  // v0.2.6 TopMost window tracking, floating undo HUD & global management
+  getTopmostWindows(): Promise<TopmostStateSnapshot>;
+  setWindowTopmost(hwnd: number, topmost: boolean, showHud?: boolean): Promise<TopmostStateSnapshot>;
+  unpinAllTopmostWindows(showHud?: boolean): Promise<number>;
+  getTopmostHudState(): Promise<TopmostHudPayload | null>;
+  hideTopmostHud(): Promise<void>;
+
   // Backend push events
   onContextUpdated(cb: (payload: ContextPayload) => void): Promise<UnlistenFn>;
   onPanelLayout(cb: (layout: PanelLayoutPayload) => void): Promise<UnlistenFn>;
@@ -159,6 +170,8 @@ export interface OmniBridgeApi {
   onUpdateProgress(cb: (progress: UpdateProgressEvent) => void): Promise<UnlistenFn>;
   onQuickPopupState(cb: (payload: QuickPopupStatePayload) => void): Promise<UnlistenFn>;
   onToolResultOpen(cb: (payload: ToolResultPayload) => void): Promise<UnlistenFn>;
+  onTopmostHud(cb: (payload: TopmostHudPayload) => void): Promise<UnlistenFn>;
+  onTopmostUpdated(cb: (payload: TopmostStateSnapshot) => void): Promise<UnlistenFn>;
 }
 
 const noopUnlisten: UnlistenFn = () => {};
@@ -230,6 +243,18 @@ export function createTauriBridgeApi(): OmniBridgeApi {
           ...(settings.ocrPopupHeight !== undefined
             ? { ocrPopupHeight: settings.ocrPopupHeight }
             : {}),
+          ...(settings.topmostHudEnabled !== undefined
+            ? { topmostHudEnabled: settings.topmostHudEnabled }
+            : {}),
+          ...(settings.topmostBorderEnabled !== undefined
+            ? { topmostBorderEnabled: settings.topmostBorderEnabled }
+            : {}),
+          ...(settings.topmostBadgeEnabled !== undefined
+            ? { topmostBadgeEnabled: settings.topmostBadgeEnabled }
+            : {}),
+          ...(settings.topmostBorderColor !== undefined
+            ? { topmostBorderColor: settings.topmostBorderColor }
+            : {}),
         },
       }),
     updateAskPreferences: (request) =>
@@ -292,6 +317,14 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     closeToolResultPopup: () => invoke<void>("close_tool_result_popup"),
     toolResultHandoffAction: (request) =>
       invoke<string>("tool_result_handoff_action", { request }),
+
+    getTopmostWindows: () => invoke<TopmostStateSnapshot>("get_topmost_windows"),
+    setWindowTopmost: (hwnd, topmost, showHud = true) =>
+      invoke<TopmostStateSnapshot>("set_window_topmost_cmd", { hwnd, topmost, showHud }),
+    unpinAllTopmostWindows: (showHud = true) =>
+      invoke<number>("unpin_all_topmost_windows_cmd", { showHud }),
+    getTopmostHudState: () => invoke<TopmostHudPayload | null>("get_topmost_hud_state"),
+    hideTopmostHud: () => invoke<void>("hide_topmost_hud_cmd"),
 
     onContextUpdated: (cb) =>
       isTauriRuntime()
@@ -368,6 +401,14 @@ export function createTauriBridgeApi(): OmniBridgeApi {
     onToolResultOpen: (cb) =>
       isTauriRuntime()
         ? listen<ToolResultPayload>(EVENT_TOOL_RESULT_OPEN, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onTopmostHud: (cb) =>
+      isTauriRuntime()
+        ? listen<TopmostHudPayload>(EVENT_TOPMOST_HUD, (e) => cb(e.payload))
+        : Promise.resolve(noopUnlisten),
+    onTopmostUpdated: (cb) =>
+      isTauriRuntime()
+        ? listen<TopmostStateSnapshot>(EVENT_TOPMOST_UPDATED, (e) => cb(e.payload))
         : Promise.resolve(noopUnlisten),
   };
 }

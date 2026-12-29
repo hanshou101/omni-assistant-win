@@ -50,6 +50,9 @@ pub struct RadialSlotItem {
     pub subtitle: String,
     pub icon: String,
     pub is_open_panel: bool,
+    /// True when the underlying toggle action is currently active (e.g. foreground window is already pinned TopMost).
+    #[serde(default)]
+    pub is_active_state: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +69,11 @@ pub struct RadialPlacement {
     pub center_y_logical: i32,
     /// DPI scale factor of the selected monitor.
     pub scale_factor_pct: u32,
+    /// Physical screen coordinate of the displayed wheel's geometric center (`x + size / 2`, `y + size / 2`).
+    /// Single source of truth shared between backend sector hit-testing and frontend SVG rendering.
+    pub visual_center: CursorPos,
+    /// True when clamping to the monitor work area shifted `visual_center` away from the trigger cursor.
+    pub is_clamped: bool,
 }
 
 /// Map a cursor displacement vector `(dx, dy)` (screen coordinates: +X right, +Y down) to one of
@@ -125,6 +133,11 @@ pub fn compute_radial_window_placement(
     let max_y = (work.y + work.height - phys_size).max(work.y);
     let clamped_x = desired_x.clamp(work.x, max_x);
     let clamped_y = desired_y.clamp(work.y, max_y);
+    let visual_center = CursorPos {
+        x: clamped_x + half,
+        y: clamped_y + half,
+    };
+    let is_clamped = visual_center != cursor;
 
     RadialPlacement {
         x: clamped_x,
@@ -134,6 +147,51 @@ pub fn compute_radial_window_placement(
         center_x_logical: logical / 2,
         center_y_logical: logical / 2,
         scale_factor_pct: (scale * 100.0).round() as u32,
+        visual_center,
+        is_clamped,
+    }
+}
+
+/// Build an unclamped `RadialPlacement` centered directly at `cursor` using `dpi_scale_pct`.
+/// Used as a pure fallback when no monitor bounds are configured (e.g. headless unit tests).
+pub fn unclamped_radial_placement(
+    cursor: CursorPos,
+    logical_size: i32,
+    dpi_scale_pct: u32,
+) -> RadialPlacement {
+    let pct = dpi_scale_pct.clamp(100, 400);
+    let scale = (pct as f64) / 100.0;
+    let logical = logical_size.max(200);
+    let phys_size = ((logical as f64) * scale).round().max(120.0) as i32;
+    let half = phys_size / 2;
+    RadialPlacement {
+        x: cursor.x - half,
+        y: cursor.y - half,
+        size: phys_size,
+        logical_size: logical,
+        center_x_logical: logical / 2,
+        center_y_logical: logical / 2,
+        scale_factor_pct: pct,
+        visual_center: cursor,
+        is_clamped: false,
+    }
+}
+
+/// Dynamically reflect live runtime window states onto resolved radial slots (e.g. turning
+/// `win-toggle-topmost` into `取消置顶` / `📌 已置顶` when the target foreground window is already TopMost).
+pub fn apply_radial_runtime_states(slots: &mut [RadialSlotItem], foreground_is_topmost: bool) {
+    for slot in slots.iter_mut() {
+        if slot.action_id == "win-toggle-topmost" {
+            if foreground_is_topmost {
+                slot.label = "取消置顶".to_string();
+                slot.subtitle = "📌 已置顶".to_string();
+                slot.is_active_state = true;
+            } else {
+                slot.label = "窗口置顶".to_string();
+                slot.subtitle = "TopMost".to_string();
+                slot.is_active_state = false;
+            }
+        }
     }
 }
 
@@ -244,6 +302,7 @@ fn open_panel_slot(index: usize) -> RadialSlotItem {
         subtitle: "详细操作".to_string(),
         icon: "search".to_string(),
         is_open_panel: true,
+        is_active_state: false,
     }
 }
 
@@ -256,6 +315,7 @@ fn ask_compose_slot(index: usize) -> RadialSlotItem {
         subtitle: "带选字问 AI".to_string(),
         icon: "message".to_string(),
         is_open_panel: false,
+        is_active_state: false,
     }
 }
 
@@ -323,6 +383,7 @@ pub fn resolve_radial_slots(cfg: &ActionsConfig, context_kind: ContextKind) -> V
                 subtitle,
                 icon: act.icon.clone(),
                 is_open_panel: false,
+                is_active_state: false,
             });
         }
     }
@@ -357,6 +418,7 @@ pub fn resolve_radial_slots(cfg: &ActionsConfig, context_kind: ContextKind) -> V
                 subtitle,
                 icon: act.icon.clone(),
                 is_open_panel: false,
+                is_active_state: false,
             });
         } else {
             *slot = Some(open_panel_slot(idx));
@@ -454,6 +516,65 @@ mod tests {
         let e = resolve_radial_slots(&cfg, ContextKind::Empty);
         assert_eq!(t, i);
         assert_eq!(t, e);
+    }
+
+    #[test]
+    fn clamped_radial_placement_and_runtime_topmost_slot_state() {
+        let mon = MonitorWorkArea {
+            work_area: ScreenRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+            },
+            scale_factor: 1.25,
+        };
+        // Center screen -> unclamped, visual_center == cursor
+        let center = compute_radial_window_placement(
+            CursorPos { x: 960, y: 520 },
+            RADIAL_WINDOW_LOGICAL_SIZE,
+            &[mon],
+        );
+        assert!(!center.is_clamped);
+        assert_eq!(center.visual_center, CursorPos { x: 960, y: 520 });
+        assert_eq!(center.size, 400);
+
+        // Top edge (y=12) -> clamped downward to visual_center.y = 200
+        let top = compute_radial_window_placement(
+            CursorPos { x: 960, y: 12 },
+            RADIAL_WINDOW_LOGICAL_SIZE,
+            &[mon],
+        );
+        assert!(top.is_clamped);
+        assert_eq!(top.y, 0);
+        assert_eq!(top.visual_center, CursorPos { x: 960, y: 200 });
+
+        // Top-left corner -> clamped on both axes
+        let corner = compute_radial_window_placement(
+            CursorPos { x: 10, y: 10 },
+            RADIAL_WINDOW_LOGICAL_SIZE,
+            &[mon],
+        );
+        assert!(corner.is_clamped);
+        assert_eq!(corner.x, 0);
+        assert_eq!(corner.y, 0);
+        assert_eq!(corner.visual_center, CursorPos { x: 200, y: 200 });
+
+        // Runtime TopMost dynamic slot state
+        let cfg = default_actions_config();
+        let mut slots = resolve_radial_slots(&cfg, ContextKind::Empty);
+        assert_eq!(slots[4].action_id, "win-toggle-topmost");
+        assert_eq!(slots[4].label, "窗口置顶");
+        assert!(!slots[4].is_active_state);
+
+        apply_radial_runtime_states(&mut slots, true);
+        assert_eq!(slots[4].label, "取消置顶");
+        assert_eq!(slots[4].subtitle, "📌 已置顶");
+        assert!(slots[4].is_active_state);
+
+        apply_radial_runtime_states(&mut slots, false);
+        assert_eq!(slots[4].label, "窗口置顶");
+        assert!(!slots[4].is_active_state);
     }
 
     proptest! {

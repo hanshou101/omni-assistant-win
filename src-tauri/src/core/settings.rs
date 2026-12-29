@@ -4,6 +4,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::topmost::{normalize_topmost_border_color, DEFAULT_TOPMOST_BORDER_COLOR};
+
 /// Standalone VLM configuration stored locally in `%LOCALAPPDATA%\OmniAssistant\settings.json`.
 /// Used automatically as a fallback when Obsidian is closed or has no AI config.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +271,10 @@ fn default_ocr_popup_height() -> u32 {
     DEFAULT_OCR_POPUP_HEIGHT
 }
 
+fn default_topmost_border_color() -> String {
+    DEFAULT_TOPMOST_BORDER_COLOR.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSettings {
@@ -351,6 +357,18 @@ pub struct LocalSettings {
     /// Remembered logical height (px) of the OCR/QR side tool result popup.
     #[serde(default = "default_ocr_popup_height")]
     pub ocr_popup_height: u32,
+    /// Show non-activating floating undo HUD whenever window TopMost is toggled.
+    #[serde(default = "default_true")]
+    pub topmost_hud_enabled: bool,
+    /// Draw crisp click-through accent border around every pinned TopMost user window.
+    #[serde(default = "default_true")]
+    pub topmost_border_enabled: bool,
+    /// Show clickable `📌 已置顶` badge pill on the top edge of every pinned TopMost user window.
+    #[serde(default = "default_true")]
+    pub topmost_badge_enabled: bool,
+    /// Accent color (`#RRGGBB`) for TopMost window border & badge.
+    #[serde(default = "default_topmost_border_color")]
+    pub topmost_border_color: String,
 }
 
 fn default_theme() -> String {
@@ -396,6 +414,10 @@ impl Default for LocalSettings {
             ocr_auto_copy: false,
             ocr_popup_width: default_ocr_popup_width(),
             ocr_popup_height: default_ocr_popup_height(),
+            topmost_hud_enabled: true,
+            topmost_border_enabled: true,
+            topmost_badge_enabled: true,
+            topmost_border_color: default_topmost_border_color(),
         }
     }
 }
@@ -449,6 +471,10 @@ pub struct SafeLocalSettingsView {
     pub ocr_auto_copy: bool,
     pub ocr_popup_width: u32,
     pub ocr_popup_height: u32,
+    pub topmost_hud_enabled: bool,
+    pub topmost_border_enabled: bool,
+    pub topmost_badge_enabled: bool,
+    pub topmost_border_color: String,
 }
 
 impl LocalSettings {
@@ -527,6 +553,10 @@ impl LocalSettings {
             ocr_auto_copy: self.ocr_auto_copy,
             ocr_popup_width: clamp_ocr_popup_size(self.ocr_popup_width, self.ocr_popup_height).0,
             ocr_popup_height: clamp_ocr_popup_size(self.ocr_popup_width, self.ocr_popup_height).1,
+            topmost_hud_enabled: self.topmost_hud_enabled,
+            topmost_border_enabled: self.topmost_border_enabled,
+            topmost_badge_enabled: self.topmost_badge_enabled,
+            topmost_border_color: normalize_topmost_border_color(&self.topmost_border_color),
         }
     }
 }
@@ -753,5 +783,29 @@ mod tests {
         assert!(reloaded.ocr_auto_copy);
         assert_eq!(reloaded.ocr_popup_width, 500);
         assert_eq!(reloaded.ocr_popup_height, 380);
+        // v0.2.6 TopMost visual defaults
+        assert!(reloaded.topmost_hud_enabled);
+        assert!(reloaded.topmost_border_enabled);
+        assert!(reloaded.topmost_badge_enabled);
+        assert_eq!(reloaded.topmost_border_color, "#2F81F7");
+    }
+
+    #[test]
+    fn topmost_settings_persist_and_normalize_color() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let s = LocalSettings {
+            topmost_hud_enabled: false,
+            topmost_border_enabled: true,
+            topmost_badge_enabled: false,
+            topmost_border_color: "#f59e0b".into(),
+            ..Default::default()
+        };
+        save_settings(&path, &s).unwrap();
+        let loaded = load_or_create_settings(&path).to_safe_view();
+        assert!(!loaded.topmost_hud_enabled);
+        assert!(loaded.topmost_border_enabled);
+        assert!(!loaded.topmost_badge_enabled);
+        assert_eq!(loaded.topmost_border_color, "#F59E0B");
     }
 }

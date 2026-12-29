@@ -117,6 +117,10 @@ export function makeMockApi(
       ocrAutoCopy: false,
       ocrPopupWidth: 468,
       ocrPopupHeight: 340,
+      topmostHudEnabled: true,
+      topmostBorderEnabled: true,
+      topmostBadgeEnabled: true,
+      topmostBorderColor: "#2F81F7",
     },
     homeDir: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant",
     actionsPath: "C:\\Users\\demo\\AppData\\Local\\OmniAssistant\\actions.yaml",
@@ -127,6 +131,8 @@ export function makeMockApi(
     panelPinned: false,
     autostartEnabled: false,
     latestUpdate: null,
+    topmostWindows: [],
+    foregroundIsTopmost: false,
     ...bootstrapOverrides,
   };
 
@@ -405,6 +411,17 @@ export function makeMockApi(
     setToolResultPinned: vi.fn().mockImplementation(async (pinned: boolean) => pinned),
     closeToolResultPopup: vi.fn().mockResolvedValue(undefined),
     toolResultHandoffAction: vi.fn().mockResolvedValue("已执行"),
+    getTopmostWindows: vi.fn().mockResolvedValue({
+      windows: bootstrap.topmostWindows ?? [],
+      foregroundIsTopmost: Boolean(bootstrap.foregroundIsTopmost),
+    }),
+    setWindowTopmost: vi.fn().mockResolvedValue({
+      windows: [],
+      foregroundIsTopmost: false,
+    }),
+    unpinAllTopmostWindows: vi.fn().mockResolvedValue(0),
+    getTopmostHudState: vi.fn().mockResolvedValue(null),
+    hideTopmostHud: vi.fn().mockResolvedValue(undefined),
     onContextUpdated: vi.fn().mockResolvedValue(() => {}),
     onPanelLayout: vi.fn().mockResolvedValue(() => {}),
     onRadialOpen: vi.fn().mockResolvedValue(() => {}),
@@ -424,6 +441,8 @@ export function makeMockApi(
     onUpdateProgress: vi.fn().mockResolvedValue(() => {}),
     onQuickPopupState: vi.fn().mockResolvedValue(() => {}),
     onToolResultOpen: vi.fn().mockResolvedValue(() => {}),
+    onTopmostHud: vi.fn().mockResolvedValue(() => {}),
+    onTopmostUpdated: vi.fn().mockResolvedValue(() => {}),
     ...overrides,
   };
 }
