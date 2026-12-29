@@ -335,6 +335,10 @@ impl HookThreadState {
 static TRACKING_MOTION: AtomicBool = AtomicBool::new(false);
 static RADIAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static INSPECT_WHEEL: AtomicBool = AtomicBool::new(false);
+/// Opt-in automated E2E harness flag (`OMNI_TEST_ALLOW_INJECTED_MOUSE=1`): allows synthetic
+/// `SendInput` button events to exercise the real `WH_MOUSE_LL` radial state machine while keeping
+/// `WM_MOUSEWHEEL` injected detection intact. Always `false` in normal user runs.
+static ALLOW_INJECTED_BUTTONS_FOR_TEST: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static HOOK_STATE: RefCell<Option<HookThreadState>> = const { RefCell::new(None) };
@@ -443,6 +447,10 @@ impl WinMouseHook {
                 TRACKING_MOTION.store(false, Ordering::Relaxed);
                 RADIAL_ACTIVE.store(false, Ordering::Relaxed);
                 INSPECT_WHEEL.store(false, Ordering::Relaxed);
+                let allow_inj_test = std::env::var("OMNI_TEST_ALLOW_INJECTED_MOUSE")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+                ALLOW_INJECTED_BUTTONS_FOR_TEST.store(allow_inj_test, Ordering::Relaxed);
                 HOOK_STATE.with(|slot| {
                     *slot.borrow_mut() = Some(HookThreadState {
                         machine,
@@ -549,6 +557,10 @@ impl WinMouseHook {
                 TRACKING_MOTION.store(false, Ordering::Relaxed);
                 RADIAL_ACTIVE.store(false, Ordering::Relaxed);
                 INSPECT_WHEEL.store(false, Ordering::Relaxed);
+                let allow_inj_test = std::env::var("OMNI_TEST_ALLOW_INJECTED_MOUSE")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+                ALLOW_INJECTED_BUTTONS_FOR_TEST.store(allow_inj_test, Ordering::Relaxed);
                 HOOK_STATE.with(|slot| {
                     *slot.borrow_mut() = None;
                 });
@@ -861,7 +873,8 @@ unsafe extern "system" fn low_level_mouse_proc(
     let info = &*(l_param.0 as *const MSLLHOOKSTRUCT);
     let x = info.pt.x;
     let y = info.pt.y;
-    let injected = (info.flags & LLMHF_INJECTED) != 0;
+    let raw_injected = (info.flags & LLMHF_INJECTED) != 0;
+    let injected = raw_injected && !ALLOW_INJECTED_BUTTONS_FOR_TEST.load(Ordering::Relaxed);
     let xbutton = ((info.mouseData >> 16) & 0xFFFF) as u16;
 
     let swallow = HOOK_STATE.with(|slot| {

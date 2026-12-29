@@ -885,11 +885,41 @@ unsafe extern "system" fn badge_wnd_proc(
                 let old_pen = SelectObject(hdc, HGDIOBJ(border_pen.0));
                 let _ = RoundRect(hdc, 0, 0, w, h, h, h);
 
-                // Draw crisp vector pushpin (normal) or close-X (hover) glyph on the left side
-                // (Avoids monochrome GDI emoji tofu on Windows 10!)
-                let icon_cx = (h as f64 * 0.56).round() as i32;
-                let icon_cy = h / 2;
+                // Optically center the vector icon + Chinese label inside the rounded pill
+                let label_str = if hovered { "取消置顶" } else { "已置顶" };
+                let font_h = -((h as f64 * 0.56).round().clamp(11.0, 20.0) as i32);
+                let font = CreateFontW(
+                    font_h,
+                    0,
+                    0,
+                    0,
+                    FW_BOLD.0 as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY,
+                    (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+                    w!("Microsoft YaHei UI"),
+                );
+                let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+                let _ = SetBkMode(hdc, TRANSPARENT);
                 let white = rgb_to_colorref(255, 255, 255);
+                let _ = SetTextColor(hdc, white);
+
+                // Approximate content width so icon + text sit optically centered in the pill
+                let char_px = (h as f64 * 0.52).round() as i32;
+                let text_w = (label_str.chars().count() as i32) * char_px;
+                let icon_w = (h as f64 * 0.55).round() as i32;
+                let gap = (h / 5).max(3);
+                let content_w = icon_w + gap + text_w;
+                let start_x = ((w - content_w) / 2).max(6);
+
+                // Draw crisp vector pushpin (normal) or close-X (hover) glyph
+                let icon_cx = start_x + icon_w / 2;
+                let icon_cy = h / 2;
                 let white_pen = CreatePen(PS_SOLID, (h / 14).max(1), white);
                 let white_brush = CreateSolidBrush(white);
                 let _ = SelectObject(hdc, HGDIOBJ(white_pen.0));
@@ -914,31 +944,9 @@ unsafe extern "system" fn badge_wnd_proc(
                     let _ = LineTo(hdc, icon_cx, icon_cy + head_r + 4);
                 }
 
-                // Draw crisp ClearType Chinese label (`已置顶` / `取消置顶`)
-                let font_h = -((h as f64 * 0.56).round().clamp(11.0, 20.0) as i32);
-                let font = CreateFontW(
-                    font_h,
-                    0,
-                    0,
-                    0,
-                    FW_BOLD.0 as i32,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS,
-                    CLIP_DEFAULT_PRECIS,
-                    CLEARTYPE_QUALITY,
-                    (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-                    w!("Microsoft YaHei UI"),
-                );
-                let old_font = SelectObject(hdc, HGDIOBJ(font.0));
-                let _ = SetBkMode(hdc, TRANSPARENT);
-                let _ = SetTextColor(hdc, white);
-                let label_str = if hovered { "取消置顶" } else { "已置顶" };
                 let mut text_utf16: Vec<u16> = label_str.encode_utf16().collect();
                 let mut text_rc = RECT {
-                    left: icon_cx + (h / 3).max(6),
+                    left: start_x + icon_w + gap,
                     top: 0,
                     right: w - 4,
                     bottom: h,
