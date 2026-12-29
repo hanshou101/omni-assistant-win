@@ -2781,6 +2781,11 @@ fn copy_to_clipboard(text: String) -> Result<(), String> {
     platform::write_clipboard_text(&text)
 }
 
+#[tauri::command]
+fn read_clipboard_text() -> Option<String> {
+    platform::read_clipboard_text()
+}
+
 // ---------- Wave 2 Multimodal Commands ----------
 
 #[tauri::command]
@@ -5485,6 +5490,7 @@ pub fn run() {
             sync_obsidian_plugin_cmd,
             relaunch_as_admin_cmd,
             copy_to_clipboard,
+            read_clipboard_text,
             run_ocr_on_context,
             get_vlm_config_status,
             save_standalone_vlm_config,

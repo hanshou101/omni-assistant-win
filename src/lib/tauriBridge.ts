@@ -106,6 +106,7 @@ export interface OmniBridgeApi {
   syncObsidianPlugin(request: SyncObsidianPluginRequest): Promise<PluginSyncResult>;
   relaunchAsAdmin(): Promise<void>;
   copyToClipboard(text: string): Promise<void>;
+  readClipboardText(): Promise<string | null>;
 
   // Wave 2 Multimodal commands
   runOcrOnContext(preferredLang?: string, imagePath?: string): Promise<OcrResultPayload>;
@@ -299,6 +300,7 @@ export function createTauriBridgeApi(): OmniBridgeApi {
       invoke<PluginSyncResult>("sync_obsidian_plugin_cmd", { request }),
     relaunchAsAdmin: () => invoke<void>("relaunch_as_admin_cmd"),
     copyToClipboard: (text) => invoke<void>("copy_to_clipboard", { text }),
+    readClipboardText: () => invoke<string | null>("read_clipboard_text"),
 
     runOcrOnContext: (preferredLang, imagePath) =>
       invoke<OcrResultPayload>("run_ocr_on_context", { preferredLang, imagePath }),

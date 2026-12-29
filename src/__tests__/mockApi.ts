@@ -259,6 +259,7 @@ export function makeMockApi(
     }),
     relaunchAsAdmin: vi.fn().mockResolvedValue(undefined),
     copyToClipboard: vi.fn().mockResolvedValue(undefined),
+    readClipboardText: vi.fn().mockResolvedValue(null),
     runOcrOnContext: vi.fn().mockResolvedValue({
       text: "离线OCR测试结果",
       rawText: "离 线 OCR 测 试 结 果",

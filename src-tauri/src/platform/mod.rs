@@ -507,6 +507,17 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     }
 }
 
+pub fn read_clipboard_text() -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::clipboard::read_clipboard_unicode_text()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub fn clean_clipboard_to_plain_text() -> Result<String, String> {
     #[cfg(windows)]
     {

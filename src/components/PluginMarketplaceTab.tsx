@@ -271,17 +271,17 @@ export function PluginMarketplaceTab({ api, onToast }: PluginMarketplaceTabProps
 
   const handleOpenPasteJson = async (pluginId: string) => {
     setPasteError(null);
-    setPasteBoxPluginId((cur) => (cur === pluginId ? null : pluginId));
-    // Try auto-reading clipboard when available (zero-friction 1-click paste)
-    if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
-      try {
-        const clip = await navigator.clipboard.readText();
-        if (clip && clip.trim().startsWith("{") && clip.includes("endpointUrl")) {
-          setPasteJsonText(clip.trim());
-        }
-      } catch {
-        // Ignore clipboard permission errors; user can Ctrl+V in textarea
+    const willOpen = pasteBoxPluginId !== pluginId;
+    setPasteBoxPluginId(willOpen ? pluginId : null);
+    if (!willOpen) return;
+    // Read clipboard via native Rust Win32 API (zero WebView2 browser permission popup!)
+    try {
+      const clip = await api.readClipboardText();
+      if (clip && clip.trim().startsWith("{") && clip.includes("endpointUrl")) {
+        setPasteJsonText(clip.trim());
       }
+    } catch {
+      // Non-fatal: user can still paste manually with Ctrl+V
     }
   };
 

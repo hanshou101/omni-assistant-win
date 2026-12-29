@@ -65,7 +65,7 @@
     {
       "key": "launchContainer",
       "type": "select",
-      "label": "点「确定」后的启动容器",
+      "label": "确认后的打开方式",
       "description": "默认复用 Chrome/Edge 独立 --app 前置窗口，自动继承已有登录态与网络代理。",
       "default": "browser_app",
       "options": [

@@ -29,8 +29,8 @@
       "manifestUrl": "https://raw.githubusercontent.com/hanshou101/omni-assistant-win/main/registry/plugins/remote-handoff-alert/manifest.json",
       "manifestSha256": "5e8a0fe9d0abcfc89c93033d44d60beed726b283f29cdd9a807ebe43b1cf612d",
       "schemaUrl": "https://raw.githubusercontent.com/hanshou101/omni-assistant-win/main/registry/plugins/remote-handoff-alert/schema.json",
-      "schemaSha256": "8554de64c5daa62cd1e03c38eab737d6827d0941b2070ac639da8accf8429f53",
-      "packageSha256": "563bab4860a13647121944f4c51b603ec779f58246b80b802e9c922717c9c384"
+      "schemaSha256": "d5be661f0663b9dd35793b746f98fac00ea7e8142d693a9991dfec3890ffb215",
+      "packageSha256": "60a58d9fd5fd528819d17209ceacfa5771dd45b0038d990a0b40f23c1b173384"
     }
   ]
 }
